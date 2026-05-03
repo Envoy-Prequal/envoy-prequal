@@ -17,10 +17,14 @@ services:
     build:
       context: ./service
     environment:
-      SERVICE_NAME: service
       PORT: 3000
+      LATENCY_BASE_MS: ${LATENCY_BASE_MS:-5}
+      LATENCY_JITTER_MS: ${LATENCY_JITTER_MS:-5}
+      SLOW_LATENCY_MS: ${SLOW_LATENCY_MS:-200}
+      SLOW_PROBABILITY: ${SLOW_PROBABILITY:-0}
     expose:
       - "3000"
+
 
   prometheus:
     image: prom/prometheus:v2.55.0

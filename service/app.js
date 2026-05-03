@@ -1,36 +1,36 @@
 const express = require('express');
-const fetch = require('node-fetch');
 
 const app = express();
-const NAME = process.env.SERVICE_NAME || 'svc';
-const PORT = process.env.PORT || 3000;
+const PORT = parseInt(process.env.PORT || '3000', 10);
+
+const HOSTNAME = process.env.HOSTNAME || '';
+const LATENCY_BASE_MS = parseInt(process.env.LATENCY_BASE_MS || '5', 10);
+const LATENCY_JITTER_MS = parseInt(process.env.LATENCY_JITTER_MS || '5', 10);
+const SLOW_LATENCY_MS = parseInt(process.env.SLOW_LATENCY_MS || '200', 10);
+const SLOW_PROBABILITY = parseFloat(process.env.SLOW_PROBABILITY || '0');
+
+let inflight = 0;
+let totalRequests = 0;
+
+app.get('/healthz', (req, res) => res.status(200).send('ok'));
+
+app.get('/stats', (req, res) => {
+  res.json({ hostname: HOSTNAME, inflight, total_requests: totalRequests });
+});
 
 app.get('/work', async (req, res) => {
-  const depth = parseInt(req.query.depth || '0', 10);
-  console.log(`${NAME} got /work depth=${depth}`);
-
-  await new Promise((resolve) => setTimeout(resolve, Math.floor(Math.random() * 50)));
-
-  if (depth > 0) {
-    try {
-      await fetch(`http://envoy:10000/work?depth=${depth - 1}`);
-    } catch (error) {
-      console.error('forward failed:', error.message);
-    }
-  }
-
-  res.json({ service: NAME, depth });
+  inflight++;
+  totalRequests++;
+  const slow = Math.random() < SLOW_PROBABILITY;
+  const latency = slow
+    ? SLOW_LATENCY_MS
+    : LATENCY_BASE_MS + Math.floor(Math.random() * LATENCY_JITTER_MS);
+  await new Promise((r) => setTimeout(r, latency));
+  inflight--;
+  res.json({ hostname: HOSTNAME, latency_ms: latency, slow });
 });
 
 app.listen(PORT, () => {
-  console.log(`${NAME} listening on ${PORT}`);
+  console.log(`host=${HOSTNAME} port=${PORT} base=${LATENCY_BASE_MS}ms ` +
+              `jitter=${LATENCY_JITTER_MS}ms slow_p=${SLOW_PROBABILITY}`);
 });
-
-// Generate continuous load by making requests to Envoy every 500ms
-setInterval(async () => {
-  try {
-    await fetch('http://envoy:10000/work?depth=3');
-  } catch (error) {
-    // Silently ignore errors during load generation
-  }
-}, 500);
