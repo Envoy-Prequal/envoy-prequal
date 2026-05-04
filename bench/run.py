@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -40,6 +41,21 @@ POLICIES = {
                   name: my_lb
                 lb_policy_name: my_lb''',
 }
+
+
+def _progress_bar(label, total_seconds, stop_event):
+    bar_width = 32
+    for elapsed in range(total_seconds + 1):
+        if stop_event.is_set():
+            break
+        filled = int(bar_width * elapsed / total_seconds)
+        bar = "#" * filled + "-" * (bar_width - filled)
+        sys.stderr.write(f"\r  [{bar}] {elapsed:3d}/{total_seconds}s  {label}")
+        sys.stderr.flush()
+        if elapsed < total_seconds:
+            stop_event.wait(1.0)
+    sys.stderr.write("\n")
+    sys.stderr.flush()
 
 
 def compose(*args, env=None, capture=False, check=True):
@@ -147,14 +163,33 @@ def main():
     }
 
     try:
+        print("[1/4] starting containers (build + recreate) ...")
+        t0 = time.time()
         compose("up", "-d", "--build", "--force-recreate",
                 "--scale", f"service={args.replicas}",
                 "envoy", "service", env=env)
+        print(f"[1/4] done ({time.time() - t0:.0f}s)")
+
+        print(f"[2/4] waiting for {args.replicas} healthy backends ...")
+        t0 = time.time()
         wait_cluster_healthy(args.replicas)
+        print(f"[2/4] done ({time.time() - t0:.0f}s)")
+
         urllib.request.urlopen(urllib.request.Request(
             f"{ADMIN}/reset_counters", method="POST"), timeout=5).read()
 
+        print(f"[3/4] running nighthawk ({args.duration}s @ {args.rps} rps) ...")
+        stop = threading.Event()
+        t = threading.Thread(
+            target=_progress_bar,
+            args=("nighthawk", args.duration, stop),
+            daemon=True,
+        )
+        t.start()
         nh = run_nighthawk(args.rps, args.duration, f"{ROOT.name.lower()}_default")
+        stop.set()
+        t.join()
+        print("[3/4] done")
         (out / "nighthawk.json").write_text(json.dumps(nh, indent=2))
 
         envoy_stats = urllib.request.urlopen(
@@ -163,10 +198,13 @@ def main():
 
         summary = summarize(nh) | {"run_id": run_id, "config": vars(args)}
         (out / "summary.json").write_text(json.dumps(summary, indent=2))
-        print(f"[bench] {run_id} -> {out}")
+        print(f"[bench] done -> {out}")
     finally:
+        print("[4/4] tearing down containers ...")
         compose("down", "-v", check=False)
+        print("[4/4] done")
 
 
 if __name__ == "__main__":
     main()
+X_.aTCve=aK2*W/
