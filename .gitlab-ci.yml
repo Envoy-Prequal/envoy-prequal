@@ -1,0 +1,19 @@
+# https://doc.rust-lang.org/stable/clippy/continuous_integration/gitlab.html
+# Make sure CI fails on all warnings, including Clippy lints
+variables:
+  RUSTFLAGS: "-Dwarnings"
+
+clippy_check:
+  image: rust:latest
+  script:
+    - apt-get update && apt-get -y upgrade
+    - apt-get -y install clang
+    - rustup component add clippy
+    - cargo clippy --all-targets --all-features
+
+rustfmt_check:
+  image: rust:latest
+  script:
+    - apt-get update && apt-get -y upgrade
+    - rustup component add rustfmt --toolchain nightly
+    - cargo +nightly fmt --all -- --check
