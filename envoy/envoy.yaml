@@ -35,9 +35,12 @@ static_resources:
       load_balancing_policy:
         policies:
           - typed_extension_config:
-              name: envoy.load_balancing_policies.round_robin
+              name: envoy.load_balancing_policies.dynamic_modules
               typed_config:
-                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.round_robin.v3.RoundRobin
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.dynamic_modules.v3.DynamicModulesLoadBalancerConfig
+                dynamic_module_config:
+                  name: my_lb
+                lb_policy_name: my_lb
       load_assignment:
         cluster_name: backend
         endpoints:
