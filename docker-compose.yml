@@ -82,6 +82,37 @@ services:
     deploy:
       replicas: 1
 
+  my-lb-builder:
+    build:
+      context: builder
+    image: my-lb-builder:latest
+    profiles: ["build"]
+    working_dir: /work
+    environment:
+      CARGO_HOME: /work/target/.cargo-home
+    volumes:
+      - .:/work
+    command: cargo build --release
+
+  nighthawk:
+    image: envoyproxy/nighthawk-dev:latest
+    profiles: ["bench"]
+    entrypoint: nighthawk_client
+    command:
+      - --rps
+      - "200"
+      - --duration
+      - "30"
+      - --concurrency
+      - "2"
+      - --connections
+      - "10"
+      - --output-format
+      - json
+      - http://envoy:10000/work
+    depends_on:
+      - envoy
+
   prometheus:
     image: prom/prometheus:v2.55.0
     command:
