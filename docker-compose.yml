@@ -1,3 +1,16 @@
+# x- prefix creates a non-deployable service, we use it to just give a scope for these settings
+# &svc lets us later insert this into other services
+x-service-base: &svc
+  build:
+    context: ./service
+  image: uber-prequal-bench:latest
+  expose:
+    - "3000"
+  networks:
+    default:
+      aliases:
+        - service
+
 services:
   envoy:
     image: envoyproxy/envoy:v1.38.0
@@ -10,21 +23,64 @@ services:
     volumes:
       - ./envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
       - ./target/release/libmy_lb.so:/envoy/extensions/libmy_lb.so:ro
-    depends_on:
-      - service
 
-  service:
-    build:
-      context: ./service
+  # Edit `deploy.replicas` on each profile below to set the mix.
+  # Set to 0 to omit a profile from the cluster.
+
+  light_fast:
+    <<: *svc
     environment:
       PORT: 3000
-      LATENCY_BASE_MS: ${LATENCY_BASE_MS:-5}
-      LATENCY_JITTER_MS: ${LATENCY_JITTER_MS:-5}
-      SLOW_LATENCY_MS: ${SLOW_LATENCY_MS:-200}
-      SLOW_PROBABILITY: ${SLOW_PROBABILITY:-0}
-    expose:
-      - "3000"
+      PROFILE: light_fast
+      CPU_MS: 1
+      SLEEP_MS: 5
+      SLEEP_JITTER_MS: 5
+    deploy:
+      replicas: 1
 
+  light_slow:
+    <<: *svc
+    environment:
+      PORT: 3000
+      PROFILE: light_slow
+      CPU_MS: 1
+      SLEEP_MS: 200
+      SLEEP_JITTER_MS: 40
+    deploy:
+      replicas: 1
+
+  heavy_fast:
+    <<: *svc
+    environment:
+      PORT: 3000
+      PROFILE: heavy_fast
+      CPU_MS: 20
+      SLEEP_MS: 0
+      SLEEP_JITTER_MS: 0
+    deploy:
+      replicas: 1
+
+  heavy_slow:
+    <<: *svc
+    environment:
+      PORT: 3000
+      PROFILE: heavy_slow
+      CPU_MS: 50
+      SLEEP_MS: 150
+      SLEEP_JITTER_MS: 30
+    deploy:
+      replicas: 1
+
+  heavy_long:
+    <<: *svc
+    environment:
+      PORT: 3000
+      PROFILE: heavy_long
+      CPU_MS: 200
+      SLEEP_MS: 0
+      SLEEP_JITTER_MS: 0
+    deploy:
+      replicas: 1
 
   prometheus:
     image: prom/prometheus:v2.55.0
