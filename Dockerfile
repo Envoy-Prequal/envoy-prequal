@@ -1,4 +1,5 @@
 # syntax=docker/dockerfile:1.7
+# Assisted by GPT and Gemini
 
 ARG RUST_VERSION=1.86
 
