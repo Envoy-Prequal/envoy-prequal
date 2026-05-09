@@ -13,7 +13,9 @@ x-service-base: &svc
 
 services:
   envoy:
-    image: envoyproxy/envoy:v1.38.0
+    build: 
+      context: .
+      dockerfile: Dockerfile
     command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
     environment:
       ENVOY_DYNAMIC_MODULES_SEARCH_PATH: /envoy/extensions
@@ -23,6 +25,8 @@ services:
     volumes:
       - ./envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
       - ./target/release/libmy_lb.so:/envoy/extensions/libmy_lb.so:ro
+    depends_on:
+      - service
 
   # Edit `deploy.replicas` on each profile below to set the mix.
   # Set to 0 to omit a profile from the cluster.

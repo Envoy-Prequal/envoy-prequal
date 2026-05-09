@@ -2,6 +2,7 @@
 /bench/results
 nh.json
 .claude
+.venv
 
 #####
 
