@@ -26,8 +26,9 @@ def load(run_dir):
 
 
 def main():
-    dirs = sorted(d for d in RESULTS.iterdir()
-                  if d.is_dir() and (d / "summary.json").exists())
+    dirs = sorted(
+        d for d in RESULTS.iterdir() if d.is_dir() and (d / "summary.json").exists()
+    )
     if not dirs:
         print("no results in bench/results/")
         return 1
