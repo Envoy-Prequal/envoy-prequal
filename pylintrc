@@ -96,8 +96,8 @@ enable=
 
 disable=
     C,I,R,
-    #broad-exception-caught,
-    #too-many-try-statements,
+    broad-exception-caught,
+    too-many-try-statements,
     # handled by black
     format,
     # We anticipate #3512 where it will become optional
