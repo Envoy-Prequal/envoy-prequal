@@ -20,26 +20,26 @@ RENDERED = ROOT / "envoy" / "envoy.yaml"
 ADMIN = "http://localhost:9901"
 
 POLICIES = {
-    "round_robin": '''          - typed_extension_config:
+    "round_robin": """          - typed_extension_config:
               name: envoy.load_balancing_policies.round_robin
               typed_config:
-                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.round_robin.v3.RoundRobin''',
-    "least_request": '''          - typed_extension_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.round_robin.v3.RoundRobin""",
+    "least_request": """          - typed_extension_config:
               name: envoy.load_balancing_policies.least_request
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.least_request.v3.LeastRequest
-                choice_count: 2''',
-    "random": '''          - typed_extension_config:
+                choice_count: 2""",
+    "random": """          - typed_extension_config:
               name: envoy.load_balancing_policies.random
               typed_config:
-                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.random.v3.Random''',
-    "my_lb": '''          - typed_extension_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.random.v3.Random""",
+    "my_lb": """          - typed_extension_config:
               name: envoy.load_balancing_policies.dynamic_modules
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.dynamic_modules.v3.DynamicModulesLoadBalancerConfig
                 dynamic_module_config:
                   name: my_lb
-                lb_policy_name: my_lb''',
+                lb_policy_name: my_lb""",
 }
 
 
@@ -60,8 +60,14 @@ def _progress_bar(label, total_seconds, stop_event):
 
 def compose(*args, env=None, capture=False, check=True):
     full = os.environ.copy() | (env or {})
-    return subprocess.run(["docker", "compose", *args], cwd=ROOT, env=full,
-                          check=check, capture_output=capture, text=True)
+    return subprocess.run(
+        ["docker", "compose", *args],
+        cwd=ROOT,
+        env=full,
+        check=check,
+        capture_output=capture,
+        text=True,
+    )
 
 
 def wait_cluster_healthy(replicas, timeout=60):
@@ -85,14 +91,31 @@ def render(policy):
 
 def run_nighthawk(rps, duration, network):
     proc = subprocess.run(
-        ["docker", "run", "--rm", "--network", network,
-         "--entrypoint", "nighthawk_client",
-         "envoyproxy/nighthawk-dev:latest",
-         "--rps", str(rps), "--duration", str(duration),
-         "--concurrency", "2", "--connections", "10",
-         "--output-format", "json",
-         "http://envoy:10000/work"],
-        capture_output=True, text=True, check=False)
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            network,
+            "--entrypoint",
+            "nighthawk_client",
+            "envoyproxy/nighthawk-dev:latest",
+            "--rps",
+            str(rps),
+            "--duration",
+            str(duration),
+            "--concurrency",
+            "2",
+            "--connections",
+            "10",
+            "--output-format",
+            "json",
+            "http://envoy:10000/work",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     start = proc.stdout.find("{")
     if start < 0:
         sys.stderr.write(proc.stderr)
@@ -114,8 +137,10 @@ def nearest(percentiles, target):
 
 def summarize(nh):
     results = nh.get("results", [])
-    glob = next((r for r in results if r.get("name") == "global"),
-                results[-1] if results else {})
+    glob = next(
+        (r for r in results if r.get("name") == "global"),
+        results[-1] if results else {},
+    )
     counters = {c["name"]: int(c.get("value", 0)) for c in glob.get("counters", [])}
     stats = {}
     for s in glob.get("statistics", []):
@@ -150,7 +175,8 @@ def main():
     out = RESULTS / run_id
     out.mkdir(parents=True, exist_ok=True)
     (out / "config.json").write_text(
-        json.dumps(vars(args) | {"run_id": run_id}, indent=2))
+        json.dumps(vars(args) | {"run_id": run_id}, indent=2)
+    )
 
     render(args.policy)
     shutil.copy(RENDERED, out / "envoy.yaml")
@@ -165,9 +191,17 @@ def main():
     try:
         print("[1/4] starting containers (build + recreate) ...")
         t0 = time.time()
-        compose("up", "-d", "--build", "--force-recreate",
-                "--scale", f"service={args.replicas}",
-                "envoy", "service", env=env)
+        compose(
+            "up",
+            "-d",
+            "--build",
+            "--force-recreate",
+            "--scale",
+            f"service={args.replicas}",
+            "envoy",
+            "service",
+            env=env,
+        )
         print(f"[1/4] done ({time.time() - t0:.0f}s)")
 
         print(f"[2/4] waiting for {args.replicas} healthy backends ...")
@@ -175,8 +209,9 @@ def main():
         wait_cluster_healthy(args.replicas)
         print(f"[2/4] done ({time.time() - t0:.0f}s)")
 
-        urllib.request.urlopen(urllib.request.Request(
-            f"{ADMIN}/reset_counters", method="POST"), timeout=5).read()
+        urllib.request.urlopen(
+            urllib.request.Request(f"{ADMIN}/reset_counters", method="POST"), timeout=5
+        ).read()
 
         print(f"[3/4] running nighthawk ({args.duration}s @ {args.rps} rps) ...")
         stop = threading.Event()
@@ -192,8 +227,9 @@ def main():
         print("[3/4] done")
         (out / "nighthawk.json").write_text(json.dumps(nh, indent=2))
 
-        envoy_stats = urllib.request.urlopen(
-            f"{ADMIN}/stats", timeout=10).read().decode()
+        envoy_stats = (
+            urllib.request.urlopen(f"{ADMIN}/stats", timeout=10).read().decode()
+        )
         (out / "envoy_stats.txt").write_text(envoy_stats)
 
         summary = summarize(nh) | {"run_id": run_id, "config": vars(args)}
