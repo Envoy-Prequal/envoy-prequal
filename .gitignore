@@ -3,6 +3,7 @@
 nh.json
 .claude
 .venv
+Cargo.lock
 
 #####
 
