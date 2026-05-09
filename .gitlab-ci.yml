@@ -17,3 +17,9 @@ rustfmt_check:
     - apt-get update && apt-get -y upgrade
     - rustup component add rustfmt --toolchain nightly
     - cargo +nightly fmt --all -- --check
+
+pylint_check:
+  image: python:slim-bookworm
+  script:
+    - pip install pylint
+    - python -m pylint $PWD
