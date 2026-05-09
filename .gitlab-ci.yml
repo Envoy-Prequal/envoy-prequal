@@ -23,3 +23,9 @@ pylint_check:
   script:
     - pip install pylint
     - python -m pylint $PWD
+
+black_check:
+  image: python:slim-bookworm
+  script:
+    - pip install black
+    - python -m black $PWD
