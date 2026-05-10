@@ -1,6 +1,10 @@
 *__pycache__
 /bench/results
+nh.json
+.claude
 .venv
+.vscode
+Cargo.lock
 
 #####
 
