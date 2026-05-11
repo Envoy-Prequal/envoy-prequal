@@ -13,8 +13,6 @@ const IO_OPERATIONS = parseInt(process.env.IO_OPERATIONS || '0', 10);
 const IO_OPERATIONS_SD = parseInt(process.env.IO_OPERATIONS_SD || '0', 10);
 const RANDOM_ARRAY_ACCESSES = parseInt(process.env.RANDOM_ARRAY_ACCESSES || '0', 10);
 const RANDOM_ARRAY_ACCESSES_SD = parseInt(process.env.RANDOM_ARRAY_ACCESSES_SD || '0', 10);
-const DATABASE_QUERIES = parseInt(process.env.DATABASE_QUERIES || '0', 10);
-const DATABASE_QUERIES_SD = parseInt(process.env.DATABASE_QUERIES_SD || '0', 10);
 
 let inflight = 0;
 let totalRequests = 0;
@@ -51,9 +49,7 @@ app.get('/stats', (_req: Request, res: Response) => {
       io_operations: IO_OPERATIONS,
       io_operations_sd: IO_OPERATIONS_SD,
       random_array_accesses: RANDOM_ARRAY_ACCESSES,
-      random_array_accesses_sd: RANDOM_ARRAY_ACCESSES_SD,
-      database_queries: DATABASE_QUERIES,
-      database_queries_sd: DATABASE_QUERIES_SD
+      random_array_accesses_sd: RANDOM_ARRAY_ACCESSES_SD
     }
   });
 });
@@ -65,13 +61,11 @@ app.get('/work', async (_req: Request, res: Response) => {
   const hashCalculations = sampleCount(HASH_CALCULATIONS, HASH_CALCULATIONS_SD);
   const ioOperations = sampleCount(IO_OPERATIONS, IO_OPERATIONS_SD);
   const randomArrayAccesses = sampleCount(RANDOM_ARRAY_ACCESSES, RANDOM_ARRAY_ACCESSES_SD);
-  const databaseQueries = sampleCount(DATABASE_QUERIES, DATABASE_QUERIES_SD);
   await pool.run(
     {
       hashCalculations,
       ioOperations,
-      randomArrayAccesses,
-      databaseQueries
+      randomArrayAccesses
     },
     { name: 'runWork' }
   );
@@ -82,7 +76,6 @@ app.get('/work', async (_req: Request, res: Response) => {
     hash_calculations: hashCalculations,
     io_operations: ioOperations,
     random_array_accesses: randomArrayAccesses,
-    database_queries: databaseQueries,
     latency_ms: latencyMs
   });
 });
@@ -92,7 +85,6 @@ app.listen(PORT, () => {
     `host=${HOSTNAME} worker_pool=${WORKER_POOL_SIZE} ` +
     `hash_calculations=${HASH_CALCULATIONS} hash_calculations_sd=${HASH_CALCULATIONS_SD} ` +
     `io_operations=${IO_OPERATIONS} io_operations_sd=${IO_OPERATIONS_SD} ` +
-    `random_array_accesses=${RANDOM_ARRAY_ACCESSES} random_array_accesses_sd=${RANDOM_ARRAY_ACCESSES_SD} ` +
-    `database_queries=${DATABASE_QUERIES} database_queries_sd=${DATABASE_QUERIES_SD}`
+    `random_array_accesses=${RANDOM_ARRAY_ACCESSES} random_array_accesses_sd=${RANDOM_ARRAY_ACCESSES_SD}`
   );
 });

@@ -16,8 +16,6 @@ x-service-base: &svc
       IO_OPERATIONS_SD: 0
       RANDOM_ARRAY_ACCESSES: 0
       RANDOM_ARRAY_ACCESSES_SD: 0
-      DATABASE_QUERIES: 0
-      DATABASE_QUERIES_SD: 0
   networks:
     default:
       aliases:
@@ -73,24 +71,6 @@ services:
       <<: *svc-env
       RANDOM_ARRAY_ACCESSES: 5000
       RANDOM_ARRAY_ACCESSES_SD: 1000
-    deploy:
-      replicas: 1
-
-  cpu_ram_fast:
-    <<: *svc
-    environment:
-      <<: *svc-env
-      DATABASE_QUERIES: 20
-      DATABASE_QUERIES_SD: 1
-    deploy:
-      replicas: 1
-
-  cpu_ram_slow:
-    <<: *svc
-    environment:
-      <<: *svc-env
-      DATABASE_QUERIES: 250
-      DATABASE_QUERIES_SD: 5
     deploy:
       replicas: 1
   
