@@ -7,9 +7,14 @@ const PORT = parseInt(process.env.PORT || '3000', 10);
 
 const HOSTNAME = process.env.HOSTNAME || '';
 const WORKER_POOL_SIZE = parseInt(process.env.WORKER_POOL_SIZE || '1', 10);
-const WORK_TYPE = (process.env.WORK_TYPE || 'cpu').toLowerCase();
-const WORK_DURATION_MS = parseInt(process.env.WORK_DURATION_MS || '0', 10); // In ms
-const WORK_DURATION_SD_MS = parseInt(process.env.WORK_DURATION_SD_MS || '0', 10); // In ms
+const HASH_CALCULATIONS = parseInt(process.env.HASH_CALCULATIONS || '0', 10);
+const HASH_CALCULATIONS_SD = parseInt(process.env.HASH_CALCULATIONS_SD || '0', 10);
+const IO_OPERATIONS = parseInt(process.env.IO_OPERATIONS || '0', 10);
+const IO_OPERATIONS_SD = parseInt(process.env.IO_OPERATIONS_SD || '0', 10);
+const RANDOM_ARRAY_ACCESSES = parseInt(process.env.RANDOM_ARRAY_ACCESSES || '0', 10);
+const RANDOM_ARRAY_ACCESSES_SD = parseInt(process.env.RANDOM_ARRAY_ACCESSES_SD || '0', 10);
+const DATABASE_QUERIES = parseInt(process.env.DATABASE_QUERIES || '0', 10);
+const DATABASE_QUERIES_SD = parseInt(process.env.DATABASE_QUERIES_SD || '0', 10);
 
 let inflight = 0;
 let totalRequests = 0;
@@ -29,26 +34,65 @@ function normalSample(mean: number, standardDeviation: number): number {
   return mean + z0 * standardDeviation;
 }
 
+function sampleCount(mean: number, standardDeviation: number): number {
+  return Math.max(0, Math.round(normalSample(mean, standardDeviation)));
+}
+
 app.get('/healthz', (_req: Request, res: Response) => res.status(200).send('ok'));
 
 app.get('/stats', (_req: Request, res: Response) => {
-  res.json({ hostname: HOSTNAME, work_type: WORK_TYPE, inflight, total_requests: totalRequests });
+  res.json({
+    hostname: HOSTNAME,
+    inflight,
+    total_requests: totalRequests,
+    workload: {
+      hash_calculations: HASH_CALCULATIONS,
+      hash_calculations_sd: HASH_CALCULATIONS_SD,
+      io_operations: IO_OPERATIONS,
+      io_operations_sd: IO_OPERATIONS_SD,
+      random_array_accesses: RANDOM_ARRAY_ACCESSES,
+      random_array_accesses_sd: RANDOM_ARRAY_ACCESSES_SD,
+      database_queries: DATABASE_QUERIES,
+      database_queries_sd: DATABASE_QUERIES_SD
+    }
+  });
 });
 
 app.get('/work', async (_req: Request, res: Response) => {
   inflight++;
   totalRequests++;
-  const duration = Math.max(0, Math.round(normalSample(WORK_DURATION_MS, WORK_DURATION_SD_MS)));
-  await pool.run({ type: WORK_TYPE, duration }, { name: 'runWork' });
+  const startedAt = Date.now();
+  const hashCalculations = sampleCount(HASH_CALCULATIONS, HASH_CALCULATIONS_SD);
+  const ioOperations = sampleCount(IO_OPERATIONS, IO_OPERATIONS_SD);
+  const randomArrayAccesses = sampleCount(RANDOM_ARRAY_ACCESSES, RANDOM_ARRAY_ACCESSES_SD);
+  const databaseQueries = sampleCount(DATABASE_QUERIES, DATABASE_QUERIES_SD);
+  await pool.run(
+    {
+      hashCalculations,
+      ioOperations,
+      randomArrayAccesses,
+      databaseQueries
+    },
+    { name: 'runWork' }
+  );
   inflight--;
-  res.set('X-Work-Type', WORK_TYPE);
-  res.json({ hostname: HOSTNAME, work_type: WORK_TYPE, duration_ms: duration });
+  const latencyMs = Date.now() - startedAt;
+  res.json({
+    hostname: HOSTNAME,
+    hash_calculations: hashCalculations,
+    io_operations: ioOperations,
+    random_array_accesses: randomArrayAccesses,
+    database_queries: databaseQueries,
+    latency_ms: latencyMs
+  });
 });
 
 app.listen(PORT, () => {
   console.log(
-    `host=${HOSTNAME} work_type=${WORK_TYPE} ` +
-    `duration=${WORK_DURATION_MS}ms duration_sd=${WORK_DURATION_SD_MS}ms ` +
-    `worker_pool=${WORKER_POOL_SIZE}`
+    `host=${HOSTNAME} worker_pool=${WORKER_POOL_SIZE} ` +
+    `hash_calculations=${HASH_CALCULATIONS} hash_calculations_sd=${HASH_CALCULATIONS_SD} ` +
+    `io_operations=${IO_OPERATIONS} io_operations_sd=${IO_OPERATIONS_SD} ` +
+    `random_array_accesses=${RANDOM_ARRAY_ACCESSES} random_array_accesses_sd=${RANDOM_ARRAY_ACCESSES_SD} ` +
+    `database_queries=${DATABASE_QUERIES} database_queries_sd=${DATABASE_QUERIES_SD}`
   );
 });

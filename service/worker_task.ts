@@ -1,21 +1,18 @@
-import cpuWork from './work/cpu';
-import ramWork from './work/ram';
-import cpuRamWork from './work/cpu_ram';
-import ioWork from './work/io';
+import hashCalculations from './work/hash_calculations';
+import randomArrayAccesses from './work/random_array_accesses';
+import databaseQueries from './work/database_queries';
+import ioOperations from './work/io_operations';
 
 type WorkMessage = {
-  type: string;
-  duration: number;
-};
-
-const workByType = {
-  cpu: cpuWork,
-  ram: ramWork,
-  cpu_ram: cpuRamWork,
-  io: ioWork
+  hashCalculations: number;
+  ioOperations: number;
+  randomArrayAccesses: number;
+  databaseQueries: number;
 };
 
 export async function runWork(message: WorkMessage): Promise<void> {
-  const work = workByType[message.type as keyof typeof workByType] ?? cpuWork;
-  await Promise.resolve(work(message.duration));
+  hashCalculations(message.hashCalculations);
+  ioOperations(message.ioOperations);
+  randomArrayAccesses(message.randomArrayAccesses);
+  databaseQueries(message.databaseQueries);
 }

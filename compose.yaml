@@ -10,6 +10,14 @@ x-service-base: &svc
   environment: &svc-env
       PORT: 3000
       WORKER_POOL_SIZE: 10
+      HASH_CALCULATIONS: 0
+      HASH_CALCULATIONS_SD: 0
+      IO_OPERATIONS: 0
+      IO_OPERATIONS_SD: 0
+      RANDOM_ARRAY_ACCESSES: 0
+      RANDOM_ARRAY_ACCESSES_SD: 0
+      DATABASE_QUERIES: 0
+      DATABASE_QUERIES_SD: 0
   networks:
     default:
       aliases:
@@ -36,9 +44,8 @@ services:
     <<: *svc
     environment:
       <<: *svc-env
-      WORK_TYPE: cpu
-      WORK_DURATION_MS: 2
-      WORK_DURATION_SD_MS: 1
+      HASH_CALCULATIONS: 100000
+      HASH_CALCULATIONS_SD: 20000
     deploy:
       replicas: 1
 
@@ -46,9 +53,8 @@ services:
     <<: *svc
     environment:
       <<: *svc-env
-      WORK_TYPE: cpu
-      WORK_DURATION_MS: 25
-      WORK_DURATION_SD_MS: 5
+      HASH_CALCULATIONS: 5000000
+      HASH_CALCULATIONS_SD: 1000000
     deploy:
       replicas: 1
 
@@ -56,9 +62,8 @@ services:
     <<: *svc
     environment:
       <<: *svc-env
-      WORK_TYPE: ram
-      WORK_DURATION_MS: 2
-      WORK_DURATION_SD_MS: 1
+      RANDOM_ARRAY_ACCESSES: 100
+      RANDOM_ARRAY_ACCESSES_SD: 20
     deploy:
       replicas: 1
 
@@ -66,9 +71,8 @@ services:
     <<: *svc
     environment:
       <<: *svc-env
-      WORK_TYPE: ram
-      WORK_DURATION_MS: 25
-      WORK_DURATION_SD_MS: 5
+      RANDOM_ARRAY_ACCESSES: 5000
+      RANDOM_ARRAY_ACCESSES_SD: 1000
     deploy:
       replicas: 1
 
@@ -76,9 +80,8 @@ services:
     <<: *svc
     environment:
       <<: *svc-env
-      WORK_TYPE: cpu_ram
-      WORK_DURATION_MS: 2
-      WORK_DURATION_SD_MS: 1
+      DATABASE_QUERIES: 20
+      DATABASE_QUERIES_SD: 1
     deploy:
       replicas: 1
 
@@ -86,9 +89,8 @@ services:
     <<: *svc
     environment:
       <<: *svc-env
-      WORK_TYPE: cpu_ram
-      WORK_DURATION_MS: 25
-      WORK_DURATION_SD_MS: 5
+      DATABASE_QUERIES: 250
+      DATABASE_QUERIES_SD: 5
     deploy:
       replicas: 1
   
@@ -96,9 +98,8 @@ services:
     <<: *svc
     environment:
       <<: *svc-env
-      WORK_TYPE: io
-      WORK_DURATION_MS: 2
-      WORK_DURATION_SD_MS: 1
+      IO_OPERATIONS: 8
+      IO_OPERATIONS_SD: 1
     deploy:
       replicas: 1
 
@@ -106,9 +107,8 @@ services:
     <<: *svc
     environment:
       <<: *svc-env
-      WORK_TYPE: io
-      WORK_DURATION_MS: 25
-      WORK_DURATION_SD_MS: 5
+      IO_OPERATIONS: 50
+      IO_OPERATIONS_SD: 10
     deploy:
       replicas: 1
 
