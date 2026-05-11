@@ -3,10 +3,11 @@
 x-service-base: &svc
   build:
     context: ./service
-  image: uber-prequal-bench:latest
+  image: service-base:latest
+  profiles: ["bench"]
   expose:
     - "3000"
-  environment:
+  environment: &svc-env
       PORT: 3000
   networks:
     default:
@@ -16,6 +17,7 @@ x-service-base: &svc
 services:
   envoy:
     image: envoyproxy/envoy:v1.38.0
+    profiles: ["bench", "grafana"]
     command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
     environment:
       ENVOY_DYNAMIC_MODULES_SEARCH_PATH: /envoy/extensions
@@ -32,6 +34,7 @@ services:
   cpu_fast:
     <<: *svc
     environment:
+      <<: *svc-env
       WORK_TYPE: cpu
       WORK_DURATION_MS: 2
       WORK_DURATION_SD_MS: 1
@@ -41,6 +44,7 @@ services:
   cpu_slow:
     <<: *svc
     environment:
+      <<: *svc-env
       WORK_TYPE: cpu
       WORK_DURATION_MS: 25
       WORK_DURATION_SD_MS: 5
@@ -50,6 +54,7 @@ services:
   ram_fast:
     <<: *svc
     environment:
+      <<: *svc-env
       WORK_TYPE: ram
       WORK_DURATION_MS: 2
       WORK_DURATION_SD_MS: 1
@@ -59,6 +64,7 @@ services:
   ram_slow:
     <<: *svc
     environment:
+      <<: *svc-env
       WORK_TYPE: ram
       WORK_DURATION_MS: 25
       WORK_DURATION_SD_MS: 5
@@ -68,6 +74,7 @@ services:
   cpu_ram_fast:
     <<: *svc
     environment:
+      <<: *svc-env
       WORK_TYPE: cpu_ram
       WORK_DURATION_MS: 2
       WORK_DURATION_SD_MS: 1
@@ -77,6 +84,7 @@ services:
   cpu_ram_slow:
     <<: *svc
     environment:
+      <<: *svc-env
       WORK_TYPE: cpu_ram
       WORK_DURATION_MS: 25
       WORK_DURATION_SD_MS: 5
@@ -86,6 +94,7 @@ services:
   io_fast:
     <<: *svc
     environment:
+      <<: *svc-env
       WORK_TYPE: io
       WORK_DURATION_MS: 2
       WORK_DURATION_SD_MS: 1
@@ -95,6 +104,7 @@ services:
   io_slow:
     <<: *svc
     environment:
+      <<: *svc-env
       WORK_TYPE: io
       WORK_DURATION_MS: 25
       WORK_DURATION_SD_MS: 5
@@ -134,6 +144,7 @@ services:
 
   prometheus:
     image: prom/prometheus:v2.55.0
+    profiles: ["grafana"]
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -146,6 +157,7 @@ services:
 
   grafana:
     image: grafana/grafana:11.1.5
+    profiles: ["grafana"]
     ports:
       - "3000:3000"
     environment:

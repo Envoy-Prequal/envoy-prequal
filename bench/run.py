@@ -99,9 +99,9 @@ def main():
 
     try:
         with step("build rust module"):
-            compose("run", "--rm", "--build", "my-lb-builder")
+            compose("--profile", "build", "run", "--rm", "--build", "my-lb-builder")
         with step("start containers"):
-            compose("up", "-d", "--build")
+            compose("--profile", "bench", "up", "-d", "--build")
         with step("wait for cluster"):
             replicas = wait_healthy()
         post("/reset_counters")
