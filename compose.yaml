@@ -6,6 +6,8 @@ x-service-base: &svc
   image: uber-prequal-bench:latest
   expose:
     - "3000"
+  environment:
+      PORT: 3000
   networks:
     default:
       aliases:
@@ -27,58 +29,75 @@ services:
   # Edit `deploy.replicas` on each profile below to set the mix.
   # Set to 0 to omit a profile from the cluster.
 
-  light_fast:
+  cpu_fast:
     <<: *svc
     environment:
-      PORT: 3000
-      PROFILE: light_fast
-      CPU_MS: 1
-      SLEEP_MS: 5
-      SLEEP_JITTER_MS: 5
+      WORK_TYPE: cpu
+      WORK_DURATION_MS: 2
+      WORK_DURATION_SD_MS: 1
     deploy:
       replicas: 1
 
-  light_slow:
+  cpu_slow:
     <<: *svc
     environment:
-      PORT: 3000
-      PROFILE: light_slow
-      CPU_MS: 1
-      SLEEP_MS: 200
-      SLEEP_JITTER_MS: 40
+      WORK_TYPE: cpu
+      WORK_DURATION_MS: 25
+      WORK_DURATION_SD_MS: 5
     deploy:
       replicas: 1
 
-  heavy_fast:
+  ram_fast:
     <<: *svc
     environment:
-      PORT: 3000
-      PROFILE: heavy_fast
-      CPU_MS: 20
-      SLEEP_MS: 0
-      SLEEP_JITTER_MS: 0
+      WORK_TYPE: ram
+      WORK_DURATION_MS: 2
+      WORK_DURATION_SD_MS: 1
     deploy:
       replicas: 1
 
-  heavy_slow:
+  ram_slow:
     <<: *svc
     environment:
-      PORT: 3000
-      PROFILE: heavy_slow
-      CPU_MS: 50
-      SLEEP_MS: 150
-      SLEEP_JITTER_MS: 30
+      WORK_TYPE: ram
+      WORK_DURATION_MS: 25
+      WORK_DURATION_SD_MS: 5
     deploy:
       replicas: 1
 
-  heavy_long:
+  cpu_ram_fast:
     <<: *svc
     environment:
-      PORT: 3000
-      PROFILE: heavy_long
-      CPU_MS: 200
-      SLEEP_MS: 0
-      SLEEP_JITTER_MS: 0
+      WORK_TYPE: cpu_ram
+      WORK_DURATION_MS: 2
+      WORK_DURATION_SD_MS: 1
+    deploy:
+      replicas: 1
+
+  cpu_ram_slow:
+    <<: *svc
+    environment:
+      WORK_TYPE: cpu_ram
+      WORK_DURATION_MS: 25
+      WORK_DURATION_SD_MS: 5
+    deploy:
+      replicas: 1
+  
+  io_fast:
+    <<: *svc
+    environment:
+      WORK_TYPE: io
+      WORK_DURATION_MS: 2
+      WORK_DURATION_SD_MS: 1
+    deploy:
+      replicas: 1
+
+  io_slow:
+    <<: *svc
+    environment:
+      WORK_TYPE: io
+      WORK_DURATION_MS: 25
+      WORK_DURATION_SD_MS: 5
     deploy:
       replicas: 1
 

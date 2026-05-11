@@ -5,6 +5,8 @@ nh.json
 .venv
 .vscode
 Cargo.lock
+node_modules
+package-lock.json
 
 #####
 
