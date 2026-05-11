@@ -4,6 +4,7 @@ COPY package*.json ./
 RUN npm install
 COPY tsconfig.json ./
 COPY app.ts ./
+COPY worker_task.ts ./
 COPY work ./work
 RUN npm run build
 

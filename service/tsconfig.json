@@ -10,5 +10,5 @@
     "strict": true,
     "skipLibCheck": true
   },
-  "include": ["app.ts", "work/**/*.ts"]
+  "include": ["app.ts", "worker_task.ts", "work/**/*.ts"]
 }
