@@ -2,8 +2,10 @@
 """Run the bench: build, up, wait, nighthawk, save, down.
 All config lives in docker-compose.yml and envoy/envoy.yaml."""
 
+import argparse
 import datetime as dt
 import json
+import os
 import re
 import subprocess
 import sys
@@ -13,11 +15,52 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RESULTS = ROOT / "bench" / "results"
+BENCH = ROOT / "bench"
+RESULTS = BENCH / "results"
 ADMIN = "http://localhost:9901"
 PCTS = [(0.5, "p50"), (0.95, "p95"), (0.99, "p99"), (0.999, "p999")]
 MEMBERSHIP_RE = re.compile(
     r"^cluster\.backend\.membership_(total|healthy):\s*(\d+)", re.M)
+
+
+POLICIES = {
+    "round_robin": """
+        - typed_extension_config:
+              name: envoy.load_balancing_policies.round_robin
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.round_robin.v3.RoundRobin
+    """,
+    "least_request": """
+        - typed_extension_config:
+              name: envoy.load_balancing_policies.least_request
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.least_request.v3.LeastRequest
+                choice_count: 2
+    """,
+    "random": """
+        - typed_extension_config:
+              name: envoy.load_balancing_policies.random
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.random.v3.Random
+    """,
+    "prequal": """
+        - typed_extension_config:
+              name: envoy.load_balancing_policies.dynamic_modules
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.dynamic_modules.v3.DynamicModulesLoadBalancerConfig
+                dynamic_module_config:
+                  name: my_lb
+                lb_policy_name: my_lb
+    """,
+}
+
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Run benchmark and save results")
+    parser.add_argument("--policy", default="prequal", help="policy name")
+    parser.add_argument("--profile", default="realistic", help="profile name")
+    return parser.parse_args()
 
 
 def compose(*args, check=True, **kwargs):
@@ -93,15 +136,28 @@ def summarize(nighthawk):
     return {"counters": counters, "statistics": stats}
 
 
+def generate_config(out_dir, policy):
+    template = (BENCH / "envoy.tmpl.yaml").read_text()
+    config = template.replace("###LOAD_BALANCING_POLICY###", POLICIES[policy])
+    (out_dir / "envoy.yaml").write_text(config)
+
+
 def main():
-    out_dir = RESULTS / dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
+    args = parse_args()
+    timestamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = RESULTS / f"{args.policy}-{args.profile}-{timestamp}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
         with step("build rust module"):
             compose("--profile", "build", "run", "--rm", "--build", "my-lb-builder")
+        with step("generate envoy config"):
+            generate_config(out_dir, args.policy)
         with step("start containers"):
-            compose("--profile", "bench", "up", "-d", "--build")
+            os.environ["ENVOY_CONFIG_PATH"] = str(out_dir / "envoy.yaml")
+            compose("--profile", "bench", "--profile", args.profile, "up", "-d", "--build")
+            compose_config = compose("--profile", "bench", "--profile", args.profile, "config", capture_output=True).stdout
+            (out_dir / "compose.yml").write_text(compose_config)
         with step("wait for cluster"):
             replicas = wait_healthy()
         post("/reset_counters")
@@ -110,13 +166,11 @@ def main():
 
         (out_dir / "nighthawk.json").write_text(json.dumps(nighthawk, indent=2))
         (out_dir / "envoy_stats.txt").write_text(get("/stats", timeout=10))
-        (out_dir / "compose.yml").write_text(compose("config", capture_output=True).stdout)
-        (out_dir / "envoy.yaml").write_text((ROOT / "envoy" / "envoy.yaml").read_text())
         (out_dir / "summary.json").write_text(json.dumps(summarize(nighthawk), indent=2))
         print(f"\n=> {replicas} backends, results in {out_dir}")
     finally:
         with step("tear down"):
-            compose("down", "-v", check=False)
+            compose("--profile", "*", "down", "-v", check=False)
 
 
 if __name__ == "__main__":
