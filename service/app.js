@@ -1,7 +1,7 @@
 const express = require('express');
 
 const app = express();
-const PORT = parseInt(process.env.PORT || '3000', 10);
+const PORT = parseInt(process.env.PORT || '3001', 10);
 
 const HOSTNAME = process.env.HOSTNAME || '';
 const PROFILE = process.env.PROFILE || 'default';
