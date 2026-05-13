@@ -1,0 +1,12 @@
+[package]
+name = "prequal-lb"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "my_lb"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+envoy-proxy-dynamic-modules-rust-sdk.workspace = true

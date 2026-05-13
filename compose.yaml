@@ -1,20 +1,17 @@
-# x- prefix creates a non-deployable service, we use it to just give a scope for these settings
-# &svc lets us later insert this into other services
+# x- prefix = non-deployable extension field (YAML anchor scope only)
 x-service-base: &svc
   build:
     context: ./service
-  image: service-base:latest
-  expose:
-    - "3000"
-  environment: &svc-env
-      PORT: 3000
-      WORKER_POOL_SIZE: 10
-      HASH_CALCULATIONS: 0
-      HASH_CALCULATIONS_SD: 0
-      IO_OPERATIONS: 0
-      IO_OPERATIONS_SD: 0
-      RANDOM_ARRAY_ACCESSES: 0
-      RANDOM_ARRAY_ACCESSES_SD: 0
+  image: uber-prequal-bench:latest
+
+x-sidecar-base: &sidecar
+  image: envoyproxy/envoy:v1.38.0
+  command: ["envoy", "-c", "/etc/envoy/responder.yaml", "--log-level", "info"]
+  environment:
+    ENVOY_DYNAMIC_MODULES_SEARCH_PATH: /envoy/extensions
+  volumes:
+    - ./envoy/responder.yaml:/etc/envoy/responder.yaml:ro
+    - ./target/release/libprequal_responder.so:/envoy/extensions/libprequal_responder.so:ro
   networks:
     default:
       aliases:
@@ -22,8 +19,7 @@ x-service-base: &svc
 
 services:
   envoy:
-    image: envoyproxy/envoy:contrib-v1.38.0
-    profiles: ["bench", "grafana"]
+    image: envoyproxy/envoy:v1.38.0
     command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
     environment:
       ENVOY_DYNAMIC_MODULES_SEARCH_PATH: /envoy/extensions
@@ -31,13 +27,107 @@ services:
       - "10000:10000"
       - "9901:9901"
     volumes:
-      - ${ENVOY_CONFIG_PATH:-./envoy/envoy.yaml}:/etc/envoy/envoy.yaml:ro
-      - ./target/release/libprequal.so:/envoy/extensions/libprequal.so:ro
+      - ./envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
+      - ./target/release/libmy_lb.so:/envoy/extensions/libmy_lb.so:ro
 
-  builder:
+  # ── backend profiles ───────────────────────────────────────────────────────
+  # Each profile: one sidecar (port 3000 data, 8080 probe) + one backend.
+  # Backend shares sidecar's network namespace via network_mode so sidecar
+  # can forward to localhost:3001. Sidecars carry the `service` DNS alias;
+  # Envoy LB resolves all of them via STRICT_DNS.
+  # deploy.replicas on the sidecar controls instance count per profile.
+
+  light_fast_sidecar:
+    <<: *sidecar
+    deploy:
+      replicas: 1
+
+  light_fast:
+    <<: *svc
+    environment:
+      PORT: 3001
+      PROFILE: light_fast
+      CPU_MS: 1
+      SLEEP_MS: 5
+      SLEEP_JITTER_MS: 5
+    network_mode: "service:light_fast_sidecar"
+    depends_on:
+      - light_fast_sidecar
+
+  light_slow_sidecar:
+    <<: *sidecar
+    deploy:
+      replicas: 1
+
+  light_slow:
+    <<: *svc
+    environment:
+      PORT: 3001
+      PROFILE: light_slow
+      CPU_MS: 1
+      SLEEP_MS: 200
+      SLEEP_JITTER_MS: 40
+    network_mode: "service:light_slow_sidecar"
+    depends_on:
+      - light_slow_sidecar
+
+  heavy_fast_sidecar:
+    <<: *sidecar
+    deploy:
+      replicas: 1
+
+  heavy_fast:
+    <<: *svc
+    environment:
+      PORT: 3001
+      PROFILE: heavy_fast
+      CPU_MS: 20
+      SLEEP_MS: 0
+      SLEEP_JITTER_MS: 0
+    network_mode: "service:heavy_fast_sidecar"
+    depends_on:
+      - heavy_fast_sidecar
+
+  heavy_slow_sidecar:
+    <<: *sidecar
+    deploy:
+      replicas: 1
+
+  heavy_slow:
+    <<: *svc
+    environment:
+      PORT: 3001
+      PROFILE: heavy_slow
+      CPU_MS: 50
+      SLEEP_MS: 150
+      SLEEP_JITTER_MS: 30
+    network_mode: "service:heavy_slow_sidecar"
+    depends_on:
+      - heavy_slow_sidecar
+
+  heavy_long_sidecar:
+    <<: *sidecar
+    deploy:
+      replicas: 1
+
+  heavy_long:
+    <<: *svc
+    environment:
+      PORT: 3001
+      PROFILE: heavy_long
+      CPU_MS: 200
+      SLEEP_MS: 0
+      SLEEP_JITTER_MS: 0
+    network_mode: "service:heavy_long_sidecar"
+    depends_on:
+      - heavy_long_sidecar
+
+  # ── build ──────────────────────────────────────────────────────────────────
+
+  my-lb-builder:
     build:
       context: builder
-    image: builder:latest
+    image: my-lb-builder:latest
     profiles: ["build"]
     working_dir: /work
     environment:
@@ -45,6 +135,8 @@ services:
     volumes:
       - .:/work
     command: cargo build --release
+
+  # ── load generation ────────────────────────────────────────────────────────
 
   nighthawk:
     image: envoyproxy/nighthawk-dev:latest
@@ -65,9 +157,10 @@ services:
     depends_on:
       - envoy
 
+  # ── observability ──────────────────────────────────────────────────────────
+
   prometheus:
     image: prom/prometheus:v2.55.0
-    profiles: ["grafana"]
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -80,7 +173,6 @@ services:
 
   grafana:
     image: grafana/grafana:11.1.5
-    profiles: ["grafana"]
     ports:
       - "3000:3000"
     environment:
@@ -92,110 +184,3 @@ services:
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
-
-  # Edit `deploy.replicas` on each profile below to set the mix.
-  # Set to 0 to omit a profile from the cluster.
-
-  # One of each profile
-  cpu_fast:
-    <<: *svc
-    profiles: ["one-of-each"]
-    environment:
-      <<: *svc-env
-      HASH_CALCULATIONS: 100000
-      HASH_CALCULATIONS_SD: 20000
-    deploy:
-      replicas: 1
-
-  cpu_slow:
-    <<: *svc
-    profiles: ["one-of-each"]
-    environment:
-      <<: *svc-env
-      HASH_CALCULATIONS: 5000000
-      HASH_CALCULATIONS_SD: 1000000
-    deploy:
-      replicas: 1
-
-  ram_fast:
-    <<: *svc
-    profiles: ["one-of-each"]
-    environment:
-      <<: *svc-env
-      RANDOM_ARRAY_ACCESSES: 100
-      RANDOM_ARRAY_ACCESSES_SD: 20
-    deploy:
-      replicas: 1
-
-  ram_slow:
-    <<: *svc
-    profiles: ["one-of-each"]
-    environment:
-      <<: *svc-env
-      RANDOM_ARRAY_ACCESSES: 5000
-      RANDOM_ARRAY_ACCESSES_SD: 1000
-    deploy:
-      replicas: 1
-  
-  io_fast:
-    <<: *svc
-    profiles: ["one-of-each"]
-    environment:
-      <<: *svc-env
-      IO_OPERATIONS: 8
-      IO_OPERATIONS_SD: 1
-    deploy:
-      replicas: 1
-
-  io_slow:
-    <<: *svc
-    profiles: ["one-of-each"]
-    environment:
-      <<: *svc-env
-      IO_OPERATIONS: 50
-      IO_OPERATIONS_SD: 10
-    deploy:
-      replicas: 1
-
-  # Realistic profile
-  fast:
-    <<: *svc
-    profiles: ["realistic"]
-    environment:
-      <<: *svc-env
-      HASH_CALCULATIONS: 30000
-      HASH_CALCULATIONS_SD: 6000
-      RANDOM_ARRAY_ACCESSES: 30
-      RANDOM_ARRAY_ACCESSES_SD: 6
-      IO_OPERATIONS: 3
-      IO_OPERATIONS_SD: 1
-    deploy:
-      replicas: 5
-      
-  medium:
-    <<: *svc
-    profiles: ["realistic"]
-    environment:
-      <<: *svc-env
-      HASH_CALCULATIONS: 200000
-      HASH_CALCULATIONS_SD: 40000
-      RANDOM_ARRAY_ACCESSES: 1000
-      RANDOM_ARRAY_ACCESSES_SD: 200
-      IO_OPERATIONS: 100
-      IO_OPERATIONS_SD: 20
-    deploy:
-      replicas: 3
-
-  slow:
-    <<: *svc
-    profiles: ["realistic"]
-    environment:
-      <<: *svc-env
-      HASH_CALCULATIONS: 1000000
-      HASH_CALCULATIONS_SD: 200000
-      RANDOM_ARRAY_ACCESSES: 200
-      RANDOM_ARRAY_ACCESSES_SD: 40
-      IO_OPERATIONS: 20
-      IO_OPERATIONS_SD: 4
-    deploy:
-      replicas: 2

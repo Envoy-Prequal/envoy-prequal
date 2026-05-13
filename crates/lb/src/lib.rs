@@ -1,4 +1,5 @@
-#![allow(unpredictable_function_pointer_comparisons)] // This is inside sdk
+#![allow(unpredictable_function_pointer_comparisons)]
+
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use std::sync::Arc;
 
