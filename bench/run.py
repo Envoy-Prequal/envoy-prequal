@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
@@ -186,6 +187,9 @@ def main():
         (out_dir / "envoy_stats.txt").write_text(get("/stats", timeout=10))
         (out_dir / "summary.json").write_text(json.dumps(summarize(nighthawk), indent=2))
         print(f"\n=> {replicas} backends, results in {out_dir}")
+    except Exception:
+        (out_dir / "error.log").write_text(traceback.format_exc())
+        raise
     finally:
         with step("tear down"):
             compose("--profile", "*", "down", "-v", check=False)
