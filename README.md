@@ -1,6 +1,6 @@
-# my-lb
+# prequal
 
-A custom Envoy load-balancing policy written in Rust as an Envoy [dynamic module](https://github.com/envoyproxy/envoy/tree/main/source/extensions/dynamic_modules). The policy is compiled to `libmy_lb.so` and mounted into the Envoy container at runtime.
+A custom Envoy load-balancing policy written in Rust as an Envoy [dynamic module](https://github.com/envoyproxy/envoy/tree/main/source/extensions/dynamic_modules). The policy is compiled to `libprequal.so` and mounted into the Envoy container at runtime.
 
 ## Architecture
 
@@ -19,7 +19,7 @@ curl → envoy:10000 → service (N replicas)
 
 ```bash
 cargo build --release
-# produces target/release/libmy_lb.so, mounted by docker-compose.yml
+# produces target/release/libprequal.so, mounted by docker-compose.yml
 ```
 
 ## Run
@@ -34,11 +34,11 @@ curl "http://localhost:10000/work?depth=3"
 
 ## Benchmark
 
-Compares `my_lb` against built-in Envoy policies. Nighthawk runs via Docker (`envoyproxy/nighthawk-dev:latest`) — no local install needed.
+Compares `prequal` against built-in Envoy policies. Nighthawk runs via Docker (`envoyproxy/nighthawk-dev:latest`) — no local install needed.
 
 ```bash
-# Run a single policy (choices: my_lb, round_robin, least_request, random)
-python bench/run.py --policy my_lb --replicas 8 --rps 200 --duration 30
+# Run a single policy (choices: prequal, round_robin, least_request, random)
+python bench/run.py --policy prequal --replicas 8 --rps 200 --duration 30
 
 # Compare saved results
 python bench/compare.py

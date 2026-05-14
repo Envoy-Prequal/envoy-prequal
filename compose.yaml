@@ -32,12 +32,12 @@ services:
       - "9901:9901"
     volumes:
       - ${ENVOY_CONFIG_PATH:-./envoy/envoy.yaml}:/etc/envoy/envoy.yaml:ro
-      - ./target/release/libmy_lb.so:/envoy/extensions/libmy_lb.so:ro
+      - ./target/release/libprequal.so:/envoy/extensions/libprequal.so:ro
 
-  my-lb-builder:
+  builder:
     build:
       context: builder
-    image: my-lb-builder:latest
+    image: builder:latest
     profiles: ["build"]
     working_dir: /work
     environment:

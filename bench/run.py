@@ -49,8 +49,8 @@ POLICIES = {
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.dynamic_modules.v3.DynamicModulesLoadBalancerConfig
                 dynamic_module_config:
-                  name: my_lb
-                lb_policy_name: my_lb
+                  name: prequal
+                lb_policy_name: prequal
     """,
 }
 
@@ -150,7 +150,7 @@ def main():
 
     try:
         with step("build rust module"):
-            compose("--profile", "build", "run", "--rm", "--build", "my-lb-builder")
+            compose("--profile", "build", "run", "--rm", "--build", "builder")
         with step("generate envoy config"):
             generate_config(out_dir, args.policy)
         with step("start containers"):
