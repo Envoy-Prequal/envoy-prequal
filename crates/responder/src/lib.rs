@@ -81,7 +81,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
 
         if !is_probe {
             self.started = Some(Instant::now());
-            self.arrival_rif = state::on_arrival();
+            self.arrival_rif = state::on_job_arrival();
             let _ = envoy_filter.set_gauge(self.rif, state::current_rif() as u64);
             return abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue;
         }
@@ -128,7 +128,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
             return;
         }
         if let Some(t0) = self.started.take() {
-            state::on_complete(self.arrival_rif, t0);
+            state::on_job_complete(self.arrival_rif, t0);
             let _ = envoy_filter.increment_counter(self.samples, 1);
             let _ = envoy_filter.set_gauge(self.rif, state::current_rif() as u64);
         }

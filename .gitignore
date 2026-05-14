@@ -5,6 +5,7 @@ nh.json
 .venv
 .vscode
 Cargo.lock
+onboarding/
 
 #####
 
