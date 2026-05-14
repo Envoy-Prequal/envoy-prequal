@@ -22,7 +22,7 @@ x-service-base: &svc
 
 services:
   envoy:
-    image: envoyproxy/envoy:v1.38.0
+    image: envoyproxy/envoy:contrib-v1.38.0
     profiles: ["bench", "grafana"]
     command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
     environment:

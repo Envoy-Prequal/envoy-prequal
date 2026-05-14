@@ -23,6 +23,7 @@ MEMBERSHIP_RE = re.compile(
     r"^cluster\.backend\.membership_(total|healthy):\s*(\d+)", re.M)
 
 
+# https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/load_balancing_policies/load_balancing_policies#envoy-v3-api-config-load-balancer-policies
 POLICIES = {
     "round_robin": """
         - typed_extension_config:
@@ -36,12 +37,19 @@ POLICIES = {
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.least_request.v3.LeastRequest
                 choice_count: 2
+                selection_method: N_CHOICES
     """,
     "random": """
         - typed_extension_config:
               name: envoy.load_balancing_policies.random
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.random.v3.Random
+    """,
+    "peak_ewma": """
+        - typed_extension_config:
+              name: envoy.load_balancing_policies.peak_ewma
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.peak_ewma.v3alpha.PeakEwma
     """,
     "prequal": """
         - typed_extension_config:
@@ -51,6 +59,15 @@ POLICIES = {
                 dynamic_module_config:
                   name: prequal
                 lb_policy_name: prequal
+    """,
+}
+
+HTTP_FILTERS = {
+    "peak_ewma": """
+                  # HTTP filter configuration - required for RTT measurement
+                  - name: envoy.filters.http.peak_ewma
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.peak_ewma.v3alpha.PeakEwmaConfig
     """,
 }
 
@@ -138,7 +155,8 @@ def summarize(nighthawk):
 
 def generate_config(out_dir, policy):
     template = (BENCH / "envoy.tmpl.yaml").read_text()
-    config = template.replace("###LOAD_BALANCING_POLICY###", POLICIES[policy])
+    config = template.replace("###LOAD_BALANCING_POLICY###", POLICIES[policy]) \
+            .replace("###HTTP_FILTER###", HTTP_FILTERS.get(policy, ""))
     (out_dir / "envoy.yaml").write_text(config)
 
 
