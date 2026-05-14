@@ -7,7 +7,7 @@
 //!   bounded.
 //!
 //! Design Choices:
-//! - Sample store keyed by RIF, not a single shared ring. Each RIF gets its own bucket, so
+//! - Sample store is keyed by RIF, not a single shared ring. Each RIF gets its own bucket, so
 //!   `probe_response` looks up a few buckets (`cur-k..=cur+k`) instead of scanning every sample.
 //!   Each bucket is a `VecDeque`: insertion order is time order, so window eviction is a cheap
 //!   prefix pop-front.
@@ -22,27 +22,78 @@
 //!     would hold the exact same key set with no memory saving. `boxcar` then wins outright: RIF
 //!     indexes the array directly (no hashing or probing on the hot path), and there is no
 //!     rehash-on-growth to move entries and dangle per-bucket refs.
+//!   - Tradeoff: memory tracks the high-water-mark RIF ever seen and never shrinks (each empty bucket
+//!     is just an `RwLock<VecDeque>`, tens of bytes).
 //! - Per-bucket `RwLock`, not one lock over the whole store: probes share a read lock on the
 //!   buckets they touch; `on_job_complete` write-locks only the one bucket it appends to.
 //!   parking_lot's `RwLock` is write-preferring, so the writer is not starved by probe load.
-//! - Tradeoff: memory tracks the high-water-mark RIF ever seen and never shrinks (each empty bucket
-//!   is just an `RwLock<VecDeque>`, tens of bytes).
-
 use parking_lot::RwLock;
 use prequal_common::ProbePayload;
 use smallvec::SmallVec;
 use std::collections::VecDeque;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+// bucket() does rif as usize to index into the ring. Without the .min(MAX_RIF) clamp, a leaked
+// wrapped RIF causes unbounded boxcar::Vec growth in the while r.count() <= idx loop — OOM.
+const MAX_RIF: u32 = 1 << 20;
+const INITIAL_BUCKETS: usize = 1 << 10;
 const BUCKET_CAPACITY: usize = 256;
 const WINDOW: Duration = Duration::from_millis(10);
 
 type Ring = boxcar::Vec<RwLock<VecDeque<Sample>>>;
 
-static RIF: AtomicU64 = AtomicU64::new(0);
-static RING: OnceLock<Ring> = OnceLock::new();
+struct State {
+  rif: AtomicU32,
+  ring: Ring,
+}
+
+impl State {
+  fn new() -> Self {
+    let ring = Ring::new();
+    for _ in 0..INITIAL_BUCKETS {
+      ring.push(RwLock::new(VecDeque::new()));
+    }
+    Self {
+      rif: AtomicU32::new(0),
+      ring,
+    }
+  }
+
+  fn current_rif(&self) -> u32 {
+    self.rif.load(Ordering::Relaxed)
+  }
+
+  fn on_job_arrival(&self) -> u32 {
+    self.rif.fetch_add(1, Ordering::Relaxed) + 1
+  }
+
+  fn dec_rif(&self) {
+    let _ = self
+      .rif
+      .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+        Some(v.saturating_sub(1))
+      });
+  }
+
+  fn on_job_complete(&self, arrival_rif: u32, started: Instant) {
+    self.dec_rif();
+    let latency_us = started.elapsed().as_micros().min(u32::MAX as u128) as u32;
+    record_sample(&self.ring, arrival_rif, latency_us, Instant::now());
+  }
+
+  fn on_job_abandon(&self) {
+    self.dec_rif();
+  }
+
+  #[cfg(test)]
+  fn reset_rif_for_tests(&self) {
+    self.rif.store(0, Ordering::Relaxed);
+  }
+}
+
+static STATE: OnceLock<State> = OnceLock::new();
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -50,50 +101,61 @@ struct Sample {
   latency_us: u32,
 }
 
-fn ring() -> &'static Ring {
-  RING.get_or_init(boxcar::Vec::new)
+fn state() -> &'static State {
+  STATE.get_or_init(State::new)
 }
 
 /// Returns the bucket for `rif`, growing the store if needed.
 ///
-/// The grow loop is monotonic and idempotent under races: concurrent callers
-/// may push a few extra empty buckets (overshooting RIF tail), which is harmless.
-/// `boxcar` guarantees the returned reference stays valid across all later growth.
+/// Fast path: `get(idx)` succeeds immediately for any RIF within `INITIAL_BUCKETS`
+/// (covers virtually all real workloads). Slow path: grow monotonically; redundant
+/// pushes by concurrent threads are harmless — boxcar stable addresses mean no
+/// existing reference is invalidated. Per boxcar semantics, `count()` can outpace
+/// `get()` visibility during concurrent init, so we spin with a CPU hint until
+/// the slot is visible.
 fn bucket(r: &Ring, rif: u32) -> &RwLock<VecDeque<Sample>> {
-  let idx = rif as usize;
+  let idx = rif.min(MAX_RIF) as usize;
+  if let Some(b) = r.get(idx) {
+    return b;
+  }
   while r.count() <= idx {
     r.push(RwLock::new(VecDeque::new()));
   }
-  r.get(idx).unwrap()
+  loop {
+    if let Some(b) = r.get(idx) {
+      return b;
+    }
+    std::hint::spin_loop();
+  }
 }
 
-/// Returns the current number of requests in flight.
+
+/// Return the current number of requests in flight.
 pub fn current_rif() -> u32 {
-  RIF.load(Ordering::Relaxed) as u32
+  state().current_rif()
 }
 
-/// Records a newly arrived request and returns the resulting in-flight count.
+/// Record a newly arrived request and return the resulting in-flight count.
 ///
 /// Call once when a request starts; pass the returned value to
 /// [`on_job_complete`] when it finishes.
 pub fn on_job_arrival() -> u32 {
-  let prev = RIF.fetch_add(1, Ordering::Relaxed);
-  (prev as u32).saturating_add(1)
+  state().on_job_arrival()
 }
 
-/// Records a finished request: decrements the in-flight count and stores a
+/// Record a finished request: decrement the in-flight count and store a
 /// latency sample in the bucket for `arrival_rif`.
 ///
 /// `arrival_rif` is the in-flight count observed at arrival (from
 /// [`on_job_arrival`]); `started` is the request's start instant.
-///
-/// This is the sole writer of that bucket, so it owns the bucket's eviction:
-/// stale entries outside the time window and overflow past `BUCKET_CAPACITY`
-/// are dropped here.
 pub fn on_job_complete(arrival_rif: u32, started: Instant) {
-  RIF.fetch_sub(1, Ordering::Relaxed);
-  let latency_us = started.elapsed().as_micros().min(u32::MAX as u128) as u32;
-  record_sample(ring(), arrival_rif, latency_us, Instant::now());
+  state().on_job_complete(arrival_rif, started);
+}
+
+/// Record an abandoned request: decrement the in-flight count without
+/// recording a latency sample.
+pub fn on_job_abandon() {
+  state().on_job_abandon();
 }
 
 /// Appends a sample to `rif`'s bucket, evicting stale and overflow entries.
@@ -115,14 +177,15 @@ fn record_sample(r: &Ring, rif: u32, latency_us: u32, now: Instant) {
   });
 }
 
-/// Builds a probe response: the current in-flight count plus an estimated
+/// Build a probe response: the current in-flight count plus an estimated
 /// latency drawn from recent samples.
 ///
-/// Latency is the median of samples whose arrival in-flight count is near the
-/// current one; if too few such samples exist, it falls back to the median of
-/// all in-window samples, or 0 when no samples exist.
+/// Latency is the median of samples whose arrival RIF is within ±1 of the
+/// current RIF; falls back to the median of all in-window samples when fewer
+/// than 3 such samples exist, or 0 when no samples exist.
 pub fn probe_response() -> ProbePayload {
-  compute_probe(ring(), current_rif(), Instant::now())
+  let s = state();
+  compute_probe(&s.ring, s.current_rif(), Instant::now())
 }
 
 /// Computes a probe payload from `r` for in-flight count `cur` as of `now`.
@@ -132,8 +195,9 @@ pub fn probe_response() -> ProbePayload {
 /// lock is held just long enough to copy latencies out; the median sort runs
 /// after the guards drop.
 fn compute_probe(ring: &Ring, rif: u32, now: Instant) -> ProbePayload {
+  let rif = rif.min(MAX_RIF);
   let rif_lo = rif.saturating_sub(1);
-  let rif_hi = rif.saturating_add(1);
+  let rif_hi = rif.saturating_add(1).min(MAX_RIF);
 
   let mut bucket_samples: SmallVec<[u32; 32]> = SmallVec::new();
   for i in rif_lo ..= rif_hi {
@@ -174,6 +238,12 @@ fn compute_probe(ring: &Ring, rif: u32, now: Instant) -> ProbePayload {
 fn median<A: smallvec::Array<Item = u32>>(v: &mut SmallVec<A>) -> u32 {
   let mid = v.len() / 2;
   *v.select_nth_unstable(mid).1
+}
+
+
+#[cfg(test)]
+pub(crate) fn reset_rif_for_tests() {
+  state().reset_rif_for_tests();
 }
 
 #[cfg(test)]
@@ -231,21 +301,133 @@ mod tests {
     assert_eq!(p.latency_us, 40);
   }
 
+  #[test]
+  fn arrival_complete_roundtrip_records_sample() {
+    let state = State::new();
+    let arrival = state.on_job_arrival();
+    assert_eq!(arrival, 1);
+    assert_eq!(state.current_rif(), 1);
+
+    state.on_job_complete(arrival, Instant::now());
+    assert_eq!(state.current_rif(), 0);
+
+    let b = bucket(&state.ring, arrival).read();
+    assert_eq!(b.len(), 1);
+  }
+
+  #[test]
+  fn abandon_decrements_without_sample() {
+    let state = State::new();
+    let arrival = state.on_job_arrival();
+    assert_eq!(state.current_rif(), 1);
+
+    state.on_job_abandon();
+    assert_eq!(state.current_rif(), 0);
+
+    let b = bucket(&state.ring, arrival).read();
+    assert_eq!(b.len(), 0);
+  }
+
+  #[test]
+  fn saturating_decrement_does_not_underflow() {
+    let state = State::new();
+    state.on_job_abandon();
+    assert_eq!(state.current_rif(), 0);
+
+    state.on_job_complete(0, Instant::now());
+    assert_eq!(state.current_rif(), 0);
+  }
+
+  #[test]
+  fn record_sample_evicts_stale_entries() {
+    let r = Ring::new();
+    let now = Instant::now();
+    let stale = now - WINDOW - Duration::from_millis(1);
+    for lat in [1, 2, 3] {
+      record_sample(&r, 3, lat, stale);
+    }
+    record_sample(&r, 3, 99, now);
+
+    let b = bucket(&r, 3).read();
+    assert_eq!(b.len(), 1);
+    assert_eq!(b.front().unwrap().latency_us, 99);
+  }
+
+  #[test]
+  fn record_sample_caps_bucket_capacity() {
+    let r = Ring::new();
+    let now = Instant::now();
+    for i in 0 .. (BUCKET_CAPACITY as u32 + 1) {
+      record_sample(&r, 1, i, now);
+    }
+
+    let b = bucket(&r, 1).read();
+    assert_eq!(b.len(), BUCKET_CAPACITY);
+    assert_eq!(b.front().unwrap().latency_us, 1);
+  }
+
+  #[test]
+  fn median_two_samples_picks_upper() {
+    let mut v: SmallVec<[u32; 4]> = SmallVec::from_slice(&[10, 20]);
+    assert_eq!(median(&mut v), 20);
+  }
+
   // --- stress tests -------------------------------------------------------
+
+  use std::collections::hash_map::DefaultHasher;
+  use std::hash::{Hash, Hasher};
+
+  const STRESS_WRITERS: usize = 64;
+  const STRESS_READERS: usize = 64;
+  const STRESS_ITERS: u32 = 20_000;
+  const STRESS_RIF_SPAN: u32 = 512;
+  const STRESS_GROW_THREADS: usize = 16;
+  const STRESS_GROW_ITERS: u32 = 2_000;
+
+  fn lcg_next(seed: &mut u64) -> u32 {
+    *seed = seed
+      .wrapping_mul(6364136223846793005)
+      .wrapping_add(1442695040888963407);
+    (*seed >> 32) as u32
+  }
+
+  fn rand_rif(seed: &mut u64, base: u32, span: u32) -> u32 {
+    base + (lcg_next(seed) % span)
+  }
+
+  fn thread_seed() -> u64 {
+    let mut hasher = DefaultHasher::new();
+    std::thread::current().id().hash(&mut hasher);
+    hasher.finish()
+  }
 
   #[test]
   fn stress_concurrent_writers() {
-    use std::sync::Arc;
+    use std::sync::{Arc, Barrier};
     use std::thread;
 
+    let threads = STRESS_WRITERS;
+    let iters = STRESS_ITERS;
+    let barrier = Arc::new(Barrier::new(threads));
     let r = Arc::new(Ring::new());
-    let handles: Vec<_> = (0u32 .. 16)
-      .map(|t| {
+
+    let handles: Vec<_> = (0 .. threads)
+      .map(|_| {
         let r = Arc::clone(&r);
+        let barrier = Arc::clone(&barrier);
         thread::spawn(move || {
-          for i in 0u32 .. 1_000 {
-            let rif = t * 50 + i % 50;
-            record_sample(&r, rif, i * 7, Instant::now());
+          let mut seed = 0x9E3779B97F4A7C15_u64 ^ thread_seed();
+          barrier.wait();
+          for i in 0u32 .. iters {
+            let rif = rand_rif(&mut seed, 0, STRESS_RIF_SPAN * 4);
+            record_sample(&r, rif, i.wrapping_mul(7), Instant::now());
+            if (lcg_next(&mut seed) & 0x3f) == 0 {
+              thread::yield_now();
+            }
+            if i % 257 == 0 {
+              let p = compute_probe(&r, rif, Instant::now());
+              assert_eq!(p.rif, rif.min(MAX_RIF));
+            }
           }
         })
       })
@@ -253,9 +435,8 @@ mod tests {
     for h in handles {
       h.join().unwrap();
     }
-    // Ring grew to cover all RIFs written; spot-check a middle bucket.
-    let p = compute_probe(&r, 400, Instant::now());
-    assert_eq!(p.rif, 400);
+    // Ring must have grown to cover the full RIF span written by all threads.
+    assert!(r.count() >= (STRESS_RIF_SPAN * 4) as usize);
   }
 
   #[test]
@@ -272,26 +453,44 @@ mod tests {
       }
     }
 
+    let writers = STRESS_WRITERS / 2;
+    let readers = STRESS_READERS;
+    let iters = STRESS_ITERS;
+    let barrier = Arc::new(std::sync::Barrier::new(writers + readers));
+
     let mut handles = Vec::new();
 
-    // 4 writer threads each owning a non-overlapping RIF band.
-    for t in 0u32 .. 4 {
+    // Writer threads cover a shared RIF band with randomized access.
+    for _ in 0 .. writers {
       let r = Arc::clone(&r);
+      let barrier = Arc::clone(&barrier);
       handles.push(thread::spawn(move || {
-        for i in 0u32 .. 2_000 {
-          record_sample(&r, t * 5 + i % 20, i, Instant::now());
+        let mut seed = 0xD1B54A32D192ED03_u64 ^ thread_seed();
+        barrier.wait();
+        for i in 0u32 .. iters {
+          let rif = rand_rif(&mut seed, 0, STRESS_RIF_SPAN);
+          record_sample(&r, rif, i, Instant::now());
+          if (lcg_next(&mut seed) & 0x1f) == 0 {
+            thread::yield_now();
+          }
         }
       }));
     }
 
-    // 8 reader threads probing across the same range.
-    for t in 0u32 .. 8 {
+    // Reader threads probe across the same range with random RIFs.
+    for _ in 0 .. readers {
       let r = Arc::clone(&r);
+      let barrier = Arc::clone(&barrier);
       handles.push(thread::spawn(move || {
-        for i in 0u32 .. 2_000 {
-          let p = compute_probe(&r, t + i % 15, Instant::now());
-          // latency must be a valid u32; rif must round-trip.
-          assert_eq!(p.rif, t + i % 15);
+        let mut seed = 0x94D049BB133111EB_u64 ^ thread_seed();
+        barrier.wait();
+        for _ in 0u32 .. iters {
+          let rif = rand_rif(&mut seed, 0, STRESS_RIF_SPAN);
+          let p = compute_probe(&r, rif, Instant::now());
+          assert_eq!(p.rif, rif.min(MAX_RIF));
+          if (lcg_next(&mut seed) & 0x7f) == 0 {
+            thread::yield_now();
+          }
         }
       }));
     }
@@ -299,6 +498,9 @@ mod tests {
     for h in handles {
       h.join().unwrap();
     }
+
+    let b = bucket(&r, 15).read();
+    assert!(b.len() <= BUCKET_CAPACITY);
   }
 
   #[test]
@@ -309,26 +511,29 @@ mod tests {
     let r = Arc::new(Ring::new());
     // Each thread grows the ring to a distinct high RIF, all concurrently.
     // Tests that the boxcar grow loop is safe under concurrent writers.
-    let handles: Vec<_> = (0u32 .. 8)
+    let base: u32 = 2_000;
+    let step: u32 = 1_000;
+    let span: u32 = 5;
+    let handles: Vec<_> = (0u32 .. STRESS_GROW_THREADS as u32)
       .map(|t| {
         let r = Arc::clone(&r);
         thread::spawn(move || {
-          let rif = 1_000 + t * 500;
-          let now = Instant::now();
-          for lat in 0u32 .. 100 {
-            record_sample(&r, rif, lat, now);
+          let rif_base = base + t * step;
+          for lat in 0u32 .. STRESS_GROW_ITERS {
+            let rif = rif_base + (lat % span);
+            record_sample(&r, rif, lat, Instant::now());
           }
-          // 100 fresh samples at this RIF → primary path → median of
-          // 0..100 at mid=50 is 50.
-          let p = compute_probe(&r, rif, now);
-          assert_eq!(p.latency_us, 50, "rif={rif}");
+          // Verify compute_probe returns the expected rif value without panicking.
+          let p = compute_probe(&r, rif_base, Instant::now());
+          assert_eq!(p.rif, rif_base.min(MAX_RIF), "rif={rif_base}");
         })
       })
       .collect();
     for h in handles {
       h.join().unwrap();
     }
-    // Ring must have grown past the highest RIF written (1000 + 7*500 = 4500).
-    assert!(r.count() > 4_500);
+    // Ring must have grown past the highest RIF written.
+    let max_rif = base + (STRESS_GROW_THREADS as u32 - 1) * step + (span - 1);
+    assert!(r.count() > max_rif as usize);
   }
 }
