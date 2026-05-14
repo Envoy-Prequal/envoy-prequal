@@ -97,11 +97,11 @@ impl Drop for ResponderFilter {
 impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
   /// Routes on the `:path` header.
   ///
-  /// - `/probe` (GET): builds and sends a [`ProbePayload`] immediately, records
-  ///   probe metrics, and returns `StopIteration` so Envoy short-circuits the
-  ///   upstream connection. Non-GET probes get a 405.
-  /// - All other paths: records arrival (incrementing RIF), snapshots the
-  ///   start time, and returns `Continue` to proxy the request upstream.
+  /// - `/probe` (GET): builds and sends a [`ProbePayload`] immediately, records probe metrics, and
+  ///   returns `StopIteration` so Envoy short-circuits the upstream connection. Non-GET probes get
+  ///   a 405.
+  /// - All other paths: records arrival (incrementing RIF), snapshots the start time, and returns
+  ///   `Continue` to proxy the request upstream.
   fn on_request_headers(
     &mut self,
     envoy_filter: &mut EHF,

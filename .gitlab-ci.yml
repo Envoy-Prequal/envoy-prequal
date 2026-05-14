@@ -18,6 +18,13 @@ rustfmt_check:
     - rustup component add rustfmt --toolchain nightly
     - cargo +nightly fmt --all -- --check
 
+cargo_test:
+  image: rust:latest
+  script:
+    - apt-get update && apt-get -y upgrade
+    - apt-get -y install clang
+    - cargo test --workspace
+
 pylint_check:
   image: python:slim-bookworm
   script:

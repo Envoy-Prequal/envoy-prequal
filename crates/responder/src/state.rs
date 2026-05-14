@@ -22,8 +22,8 @@
 //!     would hold the exact same key set with no memory saving. `boxcar` then wins outright: RIF
 //!     indexes the array directly (no hashing or probing on the hot path), and there is no
 //!     rehash-on-growth to move entries and dangle per-bucket refs.
-//!   - Tradeoff: memory tracks the high-water-mark RIF ever seen and never shrinks (each empty bucket
-//!     is just an `RwLock<VecDeque>`, tens of bytes).
+//!   - Tradeoff: memory tracks the high-water-mark RIF ever seen and never shrinks (each empty
+//!     bucket is just an `RwLock<VecDeque>`, tens of bytes).
 //! - Per-bucket `RwLock`, not one lock over the whole store: probes share a read lock on the
 //!   buckets they touch; `on_job_complete` write-locks only the one bucket it appends to.
 //!   parking_lot's `RwLock` is write-preferring, so the writer is not starved by probe load.
@@ -52,7 +52,7 @@ struct State {
 impl State {
   fn new() -> Self {
     let ring = Ring::new();
-    for _ in 0..INITIAL_BUCKETS {
+    for _ in 0 .. INITIAL_BUCKETS {
       ring.push(RwLock::new(VecDeque::new()));
     }
     Self {

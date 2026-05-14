@@ -21,7 +21,8 @@ RESULTS = BENCH / "results"
 ADMIN = "http://localhost:9901"
 PCTS = [(0.5, "p50"), (0.95, "p95"), (0.99, "p99"), (0.999, "p999")]
 MEMBERSHIP_RE = re.compile(
-    r"^cluster\.backend\.membership_(total|healthy):\s*(\d+)", re.M)
+    r"^cluster\.backend\.membership_(total|healthy):\s*(\d+)", re.M
+)
 
 
 # https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/load_balancing_policies/load_balancing_policies#envoy-v3-api-config-load-balancer-policies
@@ -82,8 +83,9 @@ def parse_args():
 
 
 def compose(*args, check=True, **kwargs):
-    return subprocess.run(["docker", "compose", *args], cwd=ROOT,
-                          text=True, check=check, **kwargs)
+    return subprocess.run(
+        ["docker", "compose", *args], cwd=ROOT, text=True, check=check, **kwargs
+    )
 
 
 def get(path, timeout=5):
@@ -109,7 +111,9 @@ def wait_healthy(timeout=120):
     last_total = stable = 0
     while time.time() < deadline:
         try:
-            membership = {k: int(v) for k, v in MEMBERSHIP_RE.findall(get("/stats", timeout=2))}
+            membership = {
+                k: int(v) for k, v in MEMBERSHIP_RE.findall(get("/stats", timeout=2))
+            }
             total = membership.get("total", 0)
             healthy = membership.get("healthy", 0)
             if total > 0 and total == healthy:
@@ -124,8 +128,7 @@ def wait_healthy(timeout=120):
 
 
 def run_nighthawk():
-    proc = compose("run", "--rm", "-T", "nighthawk",
-                   capture_output=True, check=False)
+    proc = compose("run", "--rm", "-T", "nighthawk", capture_output=True, check=False)
     json_start = proc.stdout.find("{")
     if json_start < 0:
         sys.stderr.write(proc.stderr)
@@ -185,6 +188,7 @@ def main():
 
         (out_dir / "nighthawk.json").write_text(json.dumps(nighthawk, indent=2))
         (out_dir / "envoy_stats.txt").write_text(get("/stats", timeout=10))
+        (out_dir / "envoy.yaml").write_text((ROOT / "envoy" / "envoy.yaml").read_text())
         (out_dir / "summary.json").write_text(json.dumps(summarize(nighthawk), indent=2))
         print(f"\n=> {replicas} backends, results in {out_dir}")
     except Exception:

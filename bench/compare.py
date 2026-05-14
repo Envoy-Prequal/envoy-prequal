@@ -17,12 +17,17 @@ def fmt(value):
 
 def load(run_dir):
     summary = json.loads((run_dir / "summary.json").read_text())
-    percentiles = summary.get("statistics", {}).get(LATENCY, {}).get("percentiles_ms", {})
+    percentiles = (
+        summary.get("statistics", {}).get(LATENCY, {}).get("percentiles_ms", {})
+    )
     counters = summary.get("counters", {})
     sent = counters.get("upstream_rq_total", 0)
-    return {"run": run_dir.name, "sent": sent,
-            "non_2xx": sent - counters.get("benchmark.http_2xx", 0),
-            **{p: percentiles.get(p) for p in PCTS}}
+    return {
+        "run": run_dir.name,
+        "sent": sent,
+        "non_2xx": sent - counters.get("benchmark.http_2xx", 0),
+        **{p: percentiles.get(p) for p in PCTS},
+    }
 
 
 def main():
@@ -34,7 +39,9 @@ def main():
         return 1
 
     rows = [load(d) for d in dirs]
-    widths = {col: max(len(col), max(len(fmt(row[col])) for row in rows)) for col in COLS}
+    widths = {
+        col: max(len(col), max(len(fmt(row[col])) for row in rows)) for col in COLS
+    }
 
     def format_row(values):
         return " | ".join(fmt(v).ljust(widths[col]) for v, col in zip(values, COLS))
