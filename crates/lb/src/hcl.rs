@@ -1,4 +1,5 @@
 // Needs to be adapted later when probing is implemented
+#[derive(PartialEq, Debug)]
 pub struct ProbeEntry {
   pub replica_idx: u32,
   pub rif: u32,
@@ -41,4 +42,44 @@ pub fn select_by_hcl(pool: Vec<&ProbeEntry>, q_rif: f32) -> &ProbeEntry {
       .min_by(|a, b| a.latency.cmp(&b.latency))
       .unwrap()
   }
+}
+
+#[test]
+pub fn basic_hcl_hot_test() {
+  let p1: ProbeEntry = ProbeEntry {
+    replica_idx: 0,
+    rif: 100,
+    latency: 0,
+    received_at: 100,
+    uses: 100,
+  };
+  let p2: ProbeEntry = ProbeEntry {
+    replica_idx: 1,
+    rif: 50,
+    latency: 100,
+    received_at: 100,
+    uses: 100,
+  };
+  let pool = Vec::from([&p1, &p2]);
+  assert_eq!(&p2, select_by_hcl(pool, 0.5));
+}
+
+#[test]
+pub fn basic_hcl_cold_test() {
+  let p1: ProbeEntry = ProbeEntry {
+    replica_idx: 0,
+    rif: 100,
+    latency: 0,
+    received_at: 100,
+    uses: 100,
+  };
+  let p2: ProbeEntry = ProbeEntry {
+    replica_idx: 1,
+    rif: 50,
+    latency: 100,
+    received_at: 100,
+    uses: 100,
+  };
+  let pool = Vec::from([&p1, &p2]);
+  assert_eq!(&p1, select_by_hcl(pool, 1.0));
 }
