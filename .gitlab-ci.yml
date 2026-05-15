@@ -31,12 +31,13 @@ black_check:
     - python -m black $PWD
 
 run_bench:
+  image: debian:bookworm-slim
   # only:
   #   - main
   script:
     - echo "Calling remote endpoint..."
     - |
-      apt-get update && apt-get -y install unzip
+      apt-get update && apt-get -y install curl unzip
       response_file=response.zip
       output_dir=response
       curl \
