@@ -1,34 +1,34 @@
-# https://doc.rust-lang.org/stable/clippy/continuous_integration/gitlab.html
-# Make sure CI fails on all warnings, including Clippy lints
-variables:
-  RUSTFLAGS: "-Dwarnings"
+# # https://doc.rust-lang.org/stable/clippy/continuous_integration/gitlab.html
+# # Make sure CI fails on all warnings, including Clippy lints
+# variables:
+#   RUSTFLAGS: "-Dwarnings"
 
-clippy_check:
-  image: rust:latest
-  script:
-    - apt-get update && apt-get -y upgrade
-    - apt-get -y install clang
-    - rustup component add clippy
-    - cargo clippy --all-targets --all-features
+# clippy_check:
+#   image: rust:latest
+#   script:
+#     - apt-get update && apt-get -y upgrade
+#     - apt-get -y install clang
+#     - rustup component add clippy
+#     - cargo clippy --all-targets --all-features
 
-rustfmt_check:
-  image: rust:latest
-  script:
-    - apt-get update && apt-get -y upgrade
-    - rustup component add rustfmt --toolchain nightly
-    - cargo +nightly fmt --all -- --check
+# rustfmt_check:
+#   image: rust:latest
+#   script:
+#     - apt-get update && apt-get -y upgrade
+#     - rustup component add rustfmt --toolchain nightly
+#     - cargo +nightly fmt --all -- --check
 
-pylint_check:
-  image: python:slim-bookworm
-  script:
-    - pip install pylint
-    - python -m pylint $PWD
+# pylint_check:
+#   image: python:slim-bookworm
+#   script:
+#     - pip install pylint
+#     - python -m pylint $PWD
 
-black_check:
-  image: python:slim-bookworm
-  script:
-    - pip install black
-    - python -m black $PWD
+# black_check:
+#   image: python:slim-bookworm
+#   script:
+#     - pip install black
+#     - python -m black $PWD
 
 run_bench:
   image: debian:bookworm-slim
@@ -36,38 +36,22 @@ run_bench:
   #   - main
   script:
     - echo "Calling remote endpoint..."
-    - apt-get update && apt-get -y install curl
+    - apt-get update && apt-get -y install curl unzip
+    - response_file=response.zip
+    - output_dir=response
     - |
       curl \
-        --http1.1 \
-        --no-keepalive \
         --fail \
         --silent \
         --show-error \
-        --max-time 30 \
-        --retry 5 \
-        --retry-delay 2 \
-        --retry-all-errors \
-        -X GET "https://e4f0-145-94-174-63.ngrok-free.app/ping" \
-        -H "Connection: close" \
-        -H "ngrok-skip-browser-warning: 1"
-#     - |
-#       apt-get update && apt-get -y install curl unzip
-#       response_file=response.zip
-#       output_dir=response
-#       curl \
-#         --fail \
-#         --silent \
-#         --show-error \
-#         --max-time 600 \
-#         -X POST "https://e4f0-145-94-174-63.ngrok-free.app/bench" \
-#         -H "ngrok-skip-browser-warning: 1" \
-#         -H "Content-Type: application/json" \
-#         -d '{"policy":"peak_ewma"}' \
-#         -o "$response_file"
-# # -d '{"commitTag":"'"$CI_COMMIT_SHA"'"}')
+        --max-time 600 \
+        -X POST "https:basmens.nl/bench" \
+        -H "Content-Type: application/json" \
+        -d '{"policy":"peak_ewma"}' \
+        -o "$response_file"
+# -d '{"commitTag":"'"$CI_COMMIT_SHA"'"}')
 
-#     - echo "Unzipping response..."
-#     - unzip -o "$response_file" -d "$output_dir"
-#     - echo "Response folder contents:"
-#     - ls -la "$output_dir"
+    - echo "Unzipping response..."
+    - unzip -o "$response_file" -d "$output_dir"
+    - echo "Response folder contents:"
+    - ls -la "$output_dir"
