@@ -34,5 +34,12 @@ typescript_check:
   image: node:jod-alpine
   script:
     - cd service
-    - npm install
+    - npm ci
     - npx tsc --noEmit
+
+npm_security_audit:
+  image: node:jod-alpine
+  script:
+    - cd service
+    - npm ci
+    - npm audit --audit-level=moderate
