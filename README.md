@@ -7,18 +7,16 @@ Envoy load-balancing testbed implementing the [Prequal](https://arxiv.org/abs/23
 ```
 nighthawk → envoy:10000 ─── libmy_lb.so (LB policy) ───┐
                                                          ▼ :3000 (data)
-                                          ┌─── light_fast_sidecar ──── light_fast (app.js :3001)
-                                          ├─── light_slow_sidecar ──── light_slow
-                                          ├─── heavy_fast_sidecar ──── heavy_fast
-                                          ├─── heavy_slow_sidecar ──── heavy_slow
-                                          └─── heavy_long_sidecar ──── heavy_long
+                                          ┌─── *_sidecar ──── service replica (app.ts :3001)
+                                          ├─── *_sidecar ──── service replica
+                                          └─── …
 
 LB prober → sidecar:8080/probe  (HTTP/2 h2c)
 ```
 
 - **`envoy`** — ingress LB on `:10000`, uses `libmy_lb.so` for host selection
 - **`*_sidecar`** — per-backend Envoy sidecar running `libprequal_responder.so`; intercepts data traffic on `:3000`, serves probe signal on `:8080`
-- **`*` (backends)** — Node.js app with simulated CPU + sleep latency, internal port `:3001`
+- **service replicas** — Node/TypeScript app with parametrized hash / random-array / IO workload, internal port `:3001`
 - **Prometheus** — scrapes Envoy admin stats every 5 s (`localhost:9090`)
 - **Grafana** — pre-provisioned dashboard (`localhost:3000`, `admin`/`admin`)
 
@@ -28,9 +26,9 @@ LB prober → sidecar:8080/probe  (HTTP/2 h2c)
 |------|------|
 | `:10000` | Envoy ingress (external traffic entry) |
 | `:9901` | Envoy admin / stats |
-| `:3000` | Sidecar data listener → app.js; also Grafana UI |
+| `:3000` | Sidecar data listener → service; also Grafana UI |
 | `:8080` | Sidecar probe listener (HTTP/2 h2c, `GET /probe`) |
-| `:3001` | app.js, internal only |
+| `:3001` | service, internal only |
 
 ### Probe wire format
 
@@ -59,7 +57,7 @@ GET /probe HTTP/2  →  {"rif":<u32>,"latency_us":<u32>}
 The Rust dynamic modules must be compiled before the stack can run. A builder container handles cross-compilation to match Envoy's glibc:
 
 ```bash
-docker compose run --rm --build my-lb-builder
+docker compose --profile build run --rm --build builder
 ```
 
 Produces `target/release/libmy_lb.so` and `target/release/libprequal_responder.so`, which are bind-mounted into the Envoy containers at runtime.
@@ -75,11 +73,11 @@ cargo build --release
 After building the `.so` files:
 
 ```bash
-docker compose up -d --build        # start all containers
-curl http://localhost:10000/work     # send a data request through the LB
-curl --http2-prior-knowledge http://localhost:8080/probe   # query probe signal on one sidecar
-docker compose logs -f envoy        # tail ingress logs
-docker compose down -v              # stop and remove volumes
+docker compose --profile bench --profile realistic up -d --build   # start stack
+curl http://localhost:10000/work                                    # send a data request through the LB
+curl --http2-prior-knowledge http://localhost:8080/probe            # query probe signal on one sidecar
+docker compose logs -f envoy                                        # tail ingress logs
+docker compose --profile "*" down -v                                # stop and remove volumes
 ```
 
 Grafana dashboard: `http://localhost:3000` (`admin` / `admin`).  
@@ -90,10 +88,13 @@ Envoy admin / stats: `http://localhost:9901`.
 `bench/run.py` is self-contained — it builds the Rust modules, starts the stack, waits for the cluster to stabilize, runs Nighthawk, saves results, then tears everything down. No prior build or `compose up` needed.
 
 ```bash
-python bench/run.py
+python bench/run.py --policy prequal --profile realistic
 ```
 
-Results land in `bench/results/<UTC-timestamp>/`:
+Available `--policy` values: `prequal`, `round_robin`, `least_request`, `random`, `peak_ewma`.  
+Available `--profile` values: `realistic`, `one-of-each`.
+
+Results land in `bench/results/<policy>-<profile>-<UTC-timestamp>/`:
 
 | File | Contents |
 |------|----------|
@@ -111,14 +112,12 @@ python bench/compare.py
 
 ### Backend profiles
 
-Five heterogeneous profiles, one replica each:
+Profiles are defined in `compose.yaml`. Each backend mixes three workload knobs (mean ± SD):
 
-| Profile | CPU | Sleep |
-|---------|-----|-------|
-| `light_fast` | 1 ms | 5 ± 5 ms |
-| `light_slow` | 1 ms | 200 ± 40 ms |
-| `heavy_fast` | 20 ms | — |
-| `heavy_slow` | 50 ms | 150 ± 30 ms |
-| `heavy_long` | 200 ms | — |
+| Knob | Meaning |
+|------|---------|
+| `HASH_CALCULATIONS` | CPU-bound xorshift loop iterations |
+| `RANDOM_ARRAY_ACCESSES` | Random reads/writes into a 10 MiB buffer (memory-bound) |
+| `IO_OPERATIONS` | Synchronous read/write cycles against a tmp file (IO-bound) |
 
-To adjust replica count per profile, edit `deploy.replicas` on the corresponding `*_sidecar` service in `compose.yaml`.
+The `realistic` profile mixes `fast` (5×), `medium` (3×), `slow` (2×) replicas. The `one-of-each` profile spins up one of each pure-CPU / RAM / IO fast & slow variant. Edit `deploy.replicas` on a service in `compose.yaml` to change the mix; set to `0` to omit.

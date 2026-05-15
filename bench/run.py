@@ -59,7 +59,7 @@ POLICIES = {
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.dynamic_modules.v3.DynamicModulesLoadBalancerConfig
                 dynamic_module_config:
-                  name: prequal
+                  name: my_lb
                 lb_policy_name: prequal
     """,
 }
