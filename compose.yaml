@@ -48,7 +48,7 @@ services:
 
   nighthawk:
     image: envoyproxy/nighthawk-dev:latest
-    profiles: ["bench"]
+    profiles: ["nigthawk"] # Not run with bench, run.py runs it separately
     entrypoint: nighthawk_client
     command:
       - --rps

@@ -124,7 +124,7 @@ def wait_healthy(timeout=120):
 
 
 def run_nighthawk():
-    proc = compose("run", "--rm", "-T", "nighthawk",
+    proc = compose("--profile", "nighthawk", "run", "--rm", "-T", "nighthawk",
                    capture_output=True, check=False)
     json_start = proc.stdout.find("{")
     if json_start < 0:
