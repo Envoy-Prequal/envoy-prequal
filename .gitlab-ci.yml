@@ -29,3 +29,29 @@ black_check:
   script:
     - pip install black
     - python -m black $PWD
+
+run_bench:
+  # only:
+  #   - main
+  script:
+    - echo "Calling remote endpoint..."
+    - |
+      apt-get update && apt-get -y install unzip
+      response_file=response.zip
+      output_dir=response
+      curl \
+        --fail \
+        --silent \
+        --show-error \
+        --max-time 600 \
+        -X POST "https://e4f0-145-94-174-63.ngrok-free.app/bench" \
+        -H "ngrok-skip-browser-warning: 1" \
+        -H "Content-Type: application/json" \
+        -d '{"policy":"peak_ewma"}' \
+        -o "$response_file"
+# -d '{"commitTag":"'"$CI_COMMIT_SHA"'"}')
+
+    - echo "Unzipping response..."
+    - unzip -o "$response_file" -d "$output_dir"
+    - echo "Response folder contents:"
+    - ls -la "$output_dir"
