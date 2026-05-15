@@ -36,9 +36,11 @@ run_bench:
   #   - main
   script:
     - echo "Calling remote endpoint..."
+    - apt-get update && apt-get -y install curl
     - |
-      apt-get update && apt-get -y install curl
       curl \
+        --http1.1 \
+        --no-keepalive \
         --fail \
         --silent \
         --show-error \
@@ -47,6 +49,7 @@ run_bench:
         --retry-delay 2 \
         --retry-all-errors \
         -X GET "https://e4f0-145-94-174-63.ngrok-free.app/ping" \
+        -H "Connection: close" \
         -H "ngrok-skip-browser-warning: 1"
 #     - |
 #       apt-get update && apt-get -y install curl unzip
