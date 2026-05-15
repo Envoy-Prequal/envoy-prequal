@@ -45,7 +45,7 @@ run_bench:
         --silent \
         --show-error \
         --max-time 600 \
-        -X POST "https:basmens.nl/bench" \
+        -X POST "https://basmens.nl/bench" \
         -H "Content-Type: application/json" \
         -d '{"policy":"peak_ewma"}' \
         -o "$response_file"
