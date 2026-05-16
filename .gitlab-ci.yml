@@ -35,10 +35,9 @@ run_bench:
   # only:
   #   - main
   script:
-    - echo "Calling remote endpoint..."
     - apt-get update && apt-get -y install curl unzip
     - response_file=response.zip
-    - output_dir=bench/results
+    - output_dir=$PWD/bench/results
     - |
       curl \
         --fail \
@@ -51,9 +50,7 @@ run_bench:
         -o "$response_file"
 # -d '{"commitTag":"'"$CI_COMMIT_SHA"'"}')
 
-    - echo "Unzipping response..."
     - unzip -o "$response_file" -d "$output_dir"
-    - echo "Summarizing bench results..."
-    - benchmarks=python bench/compare.py
+    - ls -laR $PWD
+    - benchmarks=python $PWD/bench/compare.py
     - echo "$benchmarks"
-    - ls -laR
