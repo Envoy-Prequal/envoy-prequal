@@ -1,5 +1,5 @@
 stages:
-  - static_analysis
+  - static_checks
   - tests
   - bench
 
@@ -10,7 +10,7 @@ variables:
 
 clippy_check:
   image: rust:latest
-  stage: static_analysis
+  stage: static_checks
   script:
     - apt-get update && apt-get -y upgrade
     - apt-get -y install clang
@@ -19,7 +19,7 @@ clippy_check:
 
 rustfmt_check:
   image: rust:latest
-  stage: static_analysis
+  stage: static_checks
   script:
     - apt-get update && apt-get -y upgrade
     - rustup component add rustfmt --toolchain nightly
@@ -27,22 +27,22 @@ rustfmt_check:
 
 pylint_check:
   image: python:slim-bookworm
-  stage: static_analysis
+  stage: static_checks
   script:
     - pip install pylint
     - python -m pylint $PWD
 
 black_check:
   image: python:slim-bookworm
-  stage: static_analysis
+  stage: static_checks
   script:
     - pip install black
-    - python -m black $PWD
+    - python -m black --check $PWD
 
 run_bench:
   image: python:slim-bookworm
-  # only:
-  #   - main
+  only:
+    - main
   # Benchmarks are slightly flaky, and indicators rather than problems themselves, so allow failure but still report them
   allow_failure: true
   stage: bench
@@ -58,9 +58,8 @@ run_bench:
         --max-time 600 \
         -X POST "https://basmens.nl/bench" \
         -H "Content-Type: application/json" \
-        -d '{"policy":"peak_ewma"}' \
+        -d '{"commitTag":"'"$CI_COMMIT_SHA"'"}') \
         -o "$response_file"
-# -d '{"commitTag":"'"$CI_COMMIT_SHA"'"}')
     - unzip -o "$response_file" -d "$output_dir"
     
     - benchmarks="$(python $PWD/bench/compare.py)"

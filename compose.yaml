@@ -163,12 +163,12 @@ services:
     profiles: ["realistic"]
     environment:
       <<: *svc-env
-      HASH_CALCULATIONS: 30000
-      HASH_CALCULATIONS_SD: 6000
-      RANDOM_ARRAY_ACCESSES: 30
-      RANDOM_ARRAY_ACCESSES_SD: 6
-      IO_OPERATIONS: 3
-      IO_OPERATIONS_SD: 1
+      HASH_CALCULATIONS: 90000
+      HASH_CALCULATIONS_SD: 18000
+      RANDOM_ARRAY_ACCESSES: 90
+      RANDOM_ARRAY_ACCESSES_SD: 18
+      IO_OPERATIONS: 9
+      IO_OPERATIONS_SD: 3
     deploy:
       replicas: 5
       
@@ -177,12 +177,12 @@ services:
     profiles: ["realistic"]
     environment:
       <<: *svc-env
-      HASH_CALCULATIONS: 200000
-      HASH_CALCULATIONS_SD: 40000
-      RANDOM_ARRAY_ACCESSES: 1000
-      RANDOM_ARRAY_ACCESSES_SD: 200
-      IO_OPERATIONS: 100
-      IO_OPERATIONS_SD: 20
+      HASH_CALCULATIONS: 600000
+      HASH_CALCULATIONS_SD: 120000
+      RANDOM_ARRAY_ACCESSES: 3000
+      RANDOM_ARRAY_ACCESSES_SD: 600
+      IO_OPERATIONS: 300
+      IO_OPERATIONS_SD: 60
     deploy:
       replicas: 3
 
@@ -191,11 +191,11 @@ services:
     profiles: ["realistic"]
     environment:
       <<: *svc-env
-      HASH_CALCULATIONS: 1000000
-      HASH_CALCULATIONS_SD: 200000
-      RANDOM_ARRAY_ACCESSES: 200
-      RANDOM_ARRAY_ACCESSES_SD: 40
-      IO_OPERATIONS: 20
-      IO_OPERATIONS_SD: 4
+      HASH_CALCULATIONS: 3000000
+      HASH_CALCULATIONS_SD: 600000
+      RANDOM_ARRAY_ACCESSES: 600
+      RANDOM_ARRAY_ACCESSES_SD: 120
+      IO_OPERATIONS: 60
+      IO_OPERATIONS_SD: 12
     deploy:
       replicas: 2
