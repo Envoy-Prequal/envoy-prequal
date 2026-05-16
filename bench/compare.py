@@ -18,22 +18,28 @@ def fmt(value):
 def load(run_dir):
     summary_path = run_dir / "summary.json"
     error_path = run_dir / "error.log"
-    
+
     if not summary_path.exists() and error_path.exists():
         return {"run": run_dir.name, **{col: "errored" for col in COLS if col != "run"}}
-    
+
     summary = json.loads(summary_path.read_text())
-    percentiles = summary.get("statistics", {}).get(LATENCY, {}).get("percentiles_ms", {})
+    percentiles = (
+        summary.get("statistics", {}).get(LATENCY, {}).get("percentiles_ms", {})
+    )
     counters = summary.get("counters", {})
     sent = counters.get("upstream_rq_total", 0)
-    return {"run": run_dir.name, "sent": sent,
-            "non_2xx": sent - counters.get("benchmark.http_2xx", 0),
-            **{p: percentiles.get(p) for p in PCTS}}
+    return {
+        "run": run_dir.name,
+        "sent": sent,
+        "non_2xx": sent - counters.get("benchmark.http_2xx", 0),
+        **{p: percentiles.get(p) for p in PCTS},
+    }
 
 
 def main():
     dirs = sorted(
-        d for d in RESULTS.iterdir()
+        d
+        for d in RESULTS.iterdir()
         if d.is_dir() and ((d / "summary.json").exists() or (d / "error.log").exists())
     )
     if not dirs:
@@ -41,7 +47,9 @@ def main():
         return 1
 
     rows = [load(d) for d in dirs]
-    widths = {col: max(len(col), max(len(fmt(row[col])) for row in rows)) for col in COLS}
+    widths = {
+        col: max(len(col), max(len(fmt(row[col])) for row in rows)) for col in COLS
+    }
 
     def format_row(values):
         return " | ".join(fmt(v).ljust(widths[col]) for v, col in zip(values, COLS))
