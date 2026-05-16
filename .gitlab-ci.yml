@@ -32,6 +32,22 @@ pylint_check:
     - pip install pylint
     - python -m pylint $PWD
 
+typescript_check:
+  image: node:jod-alpine
+  stage: static_checks
+  script:
+    - cd service
+    - npm ci
+    - npx tsc --noEmit
+
+npm_security_audit:
+  image: node:jod-alpine
+  stage: static_checks
+  script:
+    - cd service
+    - npm ci
+    - npm audit --audit-level=moderate
+
 black_check:
   image: python:slim-bookworm
   stage: static_checks
