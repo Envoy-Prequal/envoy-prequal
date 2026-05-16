@@ -1,34 +1,43 @@
-# # https://doc.rust-lang.org/stable/clippy/continuous_integration/gitlab.html
-# # Make sure CI fails on all warnings, including Clippy lints
-# variables:
-#   RUSTFLAGS: "-Dwarnings"
+stages:
+  - static_analysis
+  - tests
+  - bench
 
-# clippy_check:
-#   image: rust:latest
-#   script:
-#     - apt-get update && apt-get -y upgrade
-#     - apt-get -y install clang
-#     - rustup component add clippy
-#     - cargo clippy --all-targets --all-features
+# https://doc.rust-lang.org/stable/clippy/continuous_integration/gitlab.html
+# Make sure CI fails on all warnings, including Clippy lints
+variables:
+  RUSTFLAGS: "-Dwarnings"
 
-# rustfmt_check:
-#   image: rust:latest
-#   script:
-#     - apt-get update && apt-get -y upgrade
-#     - rustup component add rustfmt --toolchain nightly
-#     - cargo +nightly fmt --all -- --check
+clippy_check:
+  image: rust:latest
+  stage: static_analysis
+  script:
+    - apt-get update && apt-get -y upgrade
+    - apt-get -y install clang
+    - rustup component add clippy
+    - cargo clippy --all-targets --all-features
 
-# pylint_check:
-#   image: python:slim-bookworm
-#   script:
-#     - pip install pylint
-#     - python -m pylint $PWD
+rustfmt_check:
+  image: rust:latest
+  stage: static_analysis
+  script:
+    - apt-get update && apt-get -y upgrade
+    - rustup component add rustfmt --toolchain nightly
+    - cargo +nightly fmt --all -- --check
 
-# black_check:
-#   image: python:slim-bookworm
-#   script:
-#     - pip install black
-#     - python -m black $PWD
+pylint_check:
+  image: python:slim-bookworm
+  stage: static_analysis
+  script:
+    - pip install pylint
+    - python -m pylint $PWD
+
+black_check:
+  image: python:slim-bookworm
+  stage: static_analysis
+  script:
+    - pip install black
+    - python -m black $PWD
 
 run_bench:
   image: python:slim-bookworm
@@ -36,6 +45,7 @@ run_bench:
   #   - main
   # Benchmarks are slightly flaky, and indicators rather than problems themselves, so allow failure but still report them
   allow_failure: true
+  stage: bench
   script:
     - apt-get update && apt-get -y install curl unzip
     - response_file=response.zip
