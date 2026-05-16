@@ -56,12 +56,11 @@ run_bench:
     - last_line="$(printf "%s\n" "$benchmarks" | tail -n 1)"
     - p50="$(printf "%s" "$last_line" | awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/, "", $4); print $4}')"
     - echo "$p50"
-    - |
+    - | # If p50 is not a number (it errored), exit with error, otherwise warning if it's >= 1.5 and pass otherwise
       if ! printf "%s" "$p50" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; then
-        echo "error: last run p50 is not a number" >&2
+        echo "error: last run p50 is not a number, the benchmark likely errored" >&2
         exit 1
       fi
-      awk -v p50="$p50" 'BEGIN { exit (p50 < 1.5) ? 0 : 1 }'
-      if [ $? -ne 0 ]; then
+      if awk -v p50="$p50" 'BEGIN { exit (p50 >= 1.5) ? 0 : 1 }'; then
         echo "warning: last run p50 $p50 is >= 1.50" >&2
       fi
