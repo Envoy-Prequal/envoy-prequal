@@ -29,3 +29,17 @@ black_check:
   script:
     - pip install black
     - python -m black $PWD
+
+typescript_check:
+  image: node:jod-alpine
+  script:
+    - cd service
+    - npm ci
+    - npx tsc --noEmit
+
+npm_security_audit:
+  image: node:jod-alpine
+  script:
+    - cd service
+    - npm ci
+    - npm audit --audit-level=moderate
