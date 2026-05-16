@@ -16,7 +16,13 @@ def fmt(value):
 
 
 def load(run_dir):
-    summary = json.loads((run_dir / "summary.json").read_text())
+    summary_path = run_dir / "summary.json"
+    error_path = run_dir / "error.log"
+    
+    if not summary_path.exists() and error_path.exists():
+        return {"run": run_dir.name, **{col: "errored" for col in COLS if col != "run"}}
+    
+    summary = json.loads(summary_path.read_text())
     percentiles = summary.get("statistics", {}).get(LATENCY, {}).get("percentiles_ms", {})
     counters = summary.get("counters", {})
     sent = counters.get("upstream_rq_total", 0)
@@ -27,7 +33,8 @@ def load(run_dir):
 
 def main():
     dirs = sorted(
-        d for d in RESULTS.iterdir() if d.is_dir() and (d / "summary.json").exists()
+        d for d in RESULTS.iterdir()
+        if d.is_dir() and ((d / "summary.json").exists() or (d / "error.log").exists())
     )
     if not dirs:
         print("no results in bench/results/")
