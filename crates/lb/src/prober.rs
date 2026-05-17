@@ -6,8 +6,7 @@ use prequal_common::ProbePayload;
 use rand::rngs::ThreadRng;
 use rand::seq::index::sample;
 use reqwest::Client;
-use std::sync::LazyLock;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::task::JoinSet;
@@ -63,7 +62,8 @@ pub fn send_probes(
 ) {
   let handle = PROBER_RUNTIME.handle();
 
-  // compute the number of probes to send based on the probe rate and the remainder from the previous call
+  // compute the number of probes to send based on the probe rate and the remainder from the
+  // previous call
   let mut probe_amount = probe_rate.floor() as usize;
   prober_state.probe_rate_remainder += probe_rate - probe_amount as f64;
   if prober_state.probe_rate_remainder >= 1.0 {
@@ -71,14 +71,15 @@ pub fn send_probes(
     probe_amount += 1;
   }
 
-  // if a replica returns None as the ip it's filtered out here, so the amount of probes sent might be lower than the computed probe amount.
+  // if a replica returns None as the ip it's filtered out here, so the amount of probes sent might
+  // be lower than the computed probe amount.
   let replica_ips = pick_replicas_to_probe(probe_amount, healthy_host_count)
     .iter()
     .filter_map(|index| {
       let address = envoy_lb.get_host_address(0, *index)?;
       Some(Replica {
         index: *index,
-        address: address,
+        address,
         priority: 0,
       })
     })

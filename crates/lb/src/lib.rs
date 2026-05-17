@@ -4,12 +4,10 @@
 mod hcl;
 mod probe_pool;
 
+use crate::prober::ProberState;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use std::sync::Arc;
-
-use crate::prober::ProberState;
 mod prober;
-
 
 fn program_init() -> bool {
   true
@@ -61,15 +59,10 @@ impl LoadBalancer for MyLoadBalancer {
     let index = self.next_index % count;
     self.next_index += 1;
 
-
-
     self
       .envoy_lb_config
       .increment_counter(self.counter_id, 1)
       .ok();
     Some(HostSelection::at_default_priority(index as u32))
-
   }
 }
-
-
