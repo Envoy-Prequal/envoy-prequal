@@ -60,7 +60,7 @@ pub fn send_probes(
   probe_rate: f64,
   healthy_host_count: usize,
   probe_pool: Arc<Mutex<ProbePool>>,
-) -> () {
+) {
   let handle = PROBER_RUNTIME.handle();
 
   // compute the number of probes to send based on the probe rate and the remainder from the previous call
@@ -75,13 +75,10 @@ pub fn send_probes(
   let replica_ips = pick_replicas_to_probe(probe_amount, healthy_host_count)
     .iter()
     .filter_map(|index| {
-      let address = envoy_lb.get_host_address(0, *index);
-      if address.is_none() {
-        return None;
-      }
+      let address = envoy_lb.get_host_address(0, *index)?;
       Some(Replica {
         index: *index,
-        address: address.unwrap(),
+        address: address,
         priority: 0,
       })
     })
