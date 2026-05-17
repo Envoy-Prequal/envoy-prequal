@@ -52,6 +52,40 @@ Tuneables (env vars):
 | `SKIP_BUILD` | 0 | `1` = never invoke the builder (errors if `.so` missing) |
 | `REBUILD` | 0 | `1` = always rebuild, even if `.so` is up-to-date |
 
+### Changing test parameters
+
+Override any tuneable by prefixing the invocation. Examples:
+
+```bash
+# Heavier burst, longer sampling window
+CONCURRENCY=128 SAMPLE_DURATION=10 ./run.sh
+
+# Skip warmup phase
+WARM_REQUESTS=0 ./run.sh
+
+# Force a rebuild before running
+REBUILD=1 ./run.sh
+
+# Reuse existing .so, skip the rebuild check
+SKIP_BUILD=1 ./run.sh
+```
+
+Persist across invocations with `export CONCURRENCY=64` in your shell.
+
+Per-request work cost is set by the upstream service env vars in [demo/compose.yaml](compose.yaml) — edit and re-run:
+
+| Var | Default | Meaning |
+|-----|---------|---------|
+| `WORKER_POOL_SIZE` | 4 | Concurrent workers in upstream service (controls saturation point) |
+| `HASH_CALCULATIONS` | 5_000_000 | CPU work per request (mean) |
+| `HASH_CALCULATIONS_SD` | 500_000 | CPU work stddev |
+| `RANDOM_ARRAY_ACCESSES` | 500 | Memory-access work per request (mean) |
+| `RANDOM_ARRAY_ACCESSES_SD` | 100 | Memory-access work stddev |
+| `IO_OPERATIONS` | 20 | Simulated I/O ops per request (mean) |
+| `IO_OPERATIONS_SD` | 4 | I/O stddev |
+
+Lower `WORKER_POOL_SIZE` or raise the work knobs to push RIF higher and latency longer under the same `CONCURRENCY`.
+
 ## Endpoints (while the stack is up)
 
 - `curl http://localhost:3100/work` — data path through responder filter

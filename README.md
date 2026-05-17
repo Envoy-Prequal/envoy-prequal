@@ -5,7 +5,7 @@ Envoy load-balancing testbed implementing the [Prequal](https://arxiv.org/abs/23
 ## Architecture
 
 ```
-nighthawk → envoy:10000 ─── libmy_lb.so (LB policy) ───┐
+nighthawk → envoy:10000 ─── libprequal.so (LB policy) ───┐
                                                          ▼ :3000 (data)
                                           ┌─── *_sidecar ──── service replica (app.ts :3001)
                                           ├─── *_sidecar ──── service replica
@@ -14,7 +14,7 @@ nighthawk → envoy:10000 ─── libmy_lb.so (LB policy) ───┐
 LB prober → sidecar:8080/probe  (HTTP/2 h2c)
 ```
 
-- **`envoy`** — ingress LB on `:10000`, uses `libmy_lb.so` for host selection
+- **`envoy`** — ingress LB on `:10000`, uses `libprequal.so` for host selection
 - **`*_sidecar`** — per-backend Envoy sidecar running `libprequal_responder.so`; intercepts data traffic on `:3000`, serves probe signal on `:8080`
 - **service replicas** — Node/TypeScript app with parametrized hash / random-array / IO workload, internal port `:3001`
 - **Prometheus** — scrapes Envoy admin stats every 5 s (`localhost:9090`)
@@ -43,7 +43,7 @@ GET /probe HTTP/2  →  {"rif":<u32>,"latency_us":<u32>}
 
 | Crate | Output | Role |
 |-------|--------|------|
-| `crates/lb` | `libmy_lb.so` | LB host-selection policy (currently round-robin stub) |
+| `crates/lb` | `libprequal.so` | LB host-selection policy (currently round-robin stub) |
 | `crates/responder` | `libprequal_responder.so` | Sidecar HTTP filter: RIF tracking + probe response |
 | `crates/common` | — | Shared `ProbePayload` type |
 
@@ -60,7 +60,7 @@ The Rust dynamic modules must be compiled before the stack can run. A builder co
 docker compose --profile build run --rm --build builder
 ```
 
-Produces `target/release/libmy_lb.so` and `target/release/libprequal_responder.so`, which are bind-mounted into the Envoy containers at runtime.
+Produces `target/release/libprequal.so` and `target/release/libprequal_responder.so`, which are bind-mounted into the Envoy containers at runtime.
 
 For native builds (only if your toolchain's glibc matches the Envoy image):
 

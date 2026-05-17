@@ -32,7 +32,7 @@ services:
       - "9901:9901"
     volumes:
       - ${ENVOY_CONFIG_PATH:-./envoy/envoy.yaml}:/etc/envoy/envoy.yaml:ro
-      - ./target/release/libmy_lb.so:/envoy/extensions/libprequal.so:ro
+      - ./target/release/libprequal.so:/envoy/extensions/libprequal.so:ro
 
   # ── backend workloads ──────────────────────────────────────────────────────
   # Each backend pod = single container running envoy (sidecar :3000 data, :8080

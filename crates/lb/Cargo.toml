@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [lib]
-name = "my_lb"
+name = "prequal"
 crate-type = ["cdylib"]
 path = "src/lib.rs"
 
