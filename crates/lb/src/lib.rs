@@ -60,7 +60,6 @@ impl LoadBalancer for MyLoadBalancer {
     let index = self.next_index % count;
     self.next_index += 1;
 
-    prober::send_probes(envoy_lb, &mut self.prober_state, 1.5, count);
 
 
     self

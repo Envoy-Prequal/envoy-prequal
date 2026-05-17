@@ -1,14 +1,26 @@
 use std::sync::LazyLock;
 use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
-use tokio::runtime::{Runtime, Handle};
+use tokio::runtime::Runtime;
 use rand::seq::index::sample;
 use rand::rngs::ThreadRng;
 use tokio::task::JoinSet;
+use reqwest::Client;
+use std::time::{Duration, Instant};
+use prequal_common::ProbePayload;
+use std::sync::{Arc, Mutex};
+use crate::probe_pool::{ProbePool, ProbeEntry};
 
 static PROBER_RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
+        .build()
+        .unwrap()
+});
+
+static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
+    Client::builder()
+        .timeout(Duration::from_millis(100))
         .build()
         .unwrap()
 });
@@ -42,7 +54,7 @@ struct ProbeResult {
 
 
 /// Uses a seperate thread to send probes to replicas
-pub fn send_probes(envoy_lb: &dyn EnvoyLoadBalancer, prober_state: &mut ProberState, probe_rate: f64, healthy_host_count: usize) -> () {
+pub fn send_probes(envoy_lb: &dyn EnvoyLoadBalancer, prober_state: &mut ProberState, probe_rate: f64, healthy_host_count: usize, probe_pool: Arc<Mutex<ProbePool>>) -> () {
     let handle = PROBER_RUNTIME.handle();
 
     // compute the number of probes to send based on the probe rate and the remainder from the previous call
@@ -66,7 +78,7 @@ pub fn send_probes(envoy_lb: &dyn EnvoyLoadBalancer, prober_state: &mut ProberSt
         .collect::<Vec<Replica>>();    
 
     handle.spawn(async move {
-        send_probes_and_update_pool(replica_ips).await;
+        send_probes_and_update_pool(replica_ips, probe_pool).await;
     });
 }
 
@@ -81,8 +93,8 @@ fn pick_replicas_to_probe(probe_amount: usize, healthy_host_count: usize) -> Vec
 
 
 
-async fn send_probes_and_update_pool(replicas: Vec<Replica>) -> () {
-    let mut probes = JoinSet::<Result<ProbeResult, ()>>::new();
+async fn send_probes_and_update_pool(replicas: Vec<Replica>, probe_pool: Arc<Mutex<ProbePool>>) -> () {
+    let mut probes = JoinSet::<Result<ProbeResult, reqwest::Error>>::new();
 
     for replica in replicas {
         probes.spawn(async move {
@@ -90,13 +102,87 @@ async fn send_probes_and_update_pool(replicas: Vec<Replica>) -> () {
         });
     }
 
-    // TODO: get all the results and send them to the probe pool
+    while let Some(result) = probes.join_next().await {
+        if let Ok(Ok(probe_result)) = result {
+            let entry = ProbeEntry::new(
+                probe_result.replica.index as u32,
+                probe_result.rif as u32,
+                Duration::from_micros(probe_result.latency_us as u64),
+                Instant::now(),
+            );
+            
+            if let Ok(mut pool) = probe_pool.lock() {
+                pool.push(entry);
+            }
+        }
+    }
 }
 
 
-async fn send_probe(replica: &Replica) -> Result<ProbeResult, ()> {
-    // TODO: Actually send the probe
-    // send probe to replica.address and return whether it was successful
-    Ok(ProbeResult { rif: 0, latency_us: 0.0, replica: replica.clone() })
+async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
+    let url = format!("http://{}/probe", replica.address);
+    let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
+
+    let payload: ProbePayload = response.json().await?;
+    
+    Ok(ProbeResult { 
+        rif: payload.rif as usize, 
+        latency_us: payload.latency_us as f64, 
+        replica: replica.clone() 
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn test_prober_state_initialization() {
+        let state = ProberState::new();
+        assert_eq!(state.probe_rate_remainder, 0.0);
+    }
+
+    #[test]
+    fn test_pick_replicas_to_probe_within_bounds() {
+        let healthy_count = 10;
+        let amount = 3;
+        let replicas = pick_replicas_to_probe(amount, healthy_count);
+
+        assert_eq!(replicas.len(), amount);
+        
+        let unique: HashSet<_> = replicas.iter().cloned().collect();
+        assert_eq!(unique.len(), amount, "Should pick distinct unique indices");
+
+        for &idx in &replicas {
+            assert!(idx < healthy_count, "Index should be within 0..healthy_host_count");
+        }
+    }
+
+    #[test]
+    fn test_pick_replicas_to_probe_exceeds_bounds() {
+        // If we ask for more probes than the healthy host count, 
+        // it should cleanly cap at the healthy host count.
+        let healthy_count = 5;
+        let amount = 10;
+        let replicas = pick_replicas_to_probe(amount, healthy_count);
+
+        assert_eq!(replicas.len(), healthy_count);
+
+        let unique: HashSet<_> = replicas.iter().cloned().collect();
+        assert_eq!(unique.len(), healthy_count, "Should pick distinct unique indices");
+    }
+
+    #[test]
+    fn test_pick_replicas_to_probe_zero_amount() {
+        let replicas = pick_replicas_to_probe(0, 10);
+        assert!(replicas.is_empty());
+    }
+
+    #[test]
+    fn test_pick_replicas_to_probe_zero_healthy() {
+        let replicas = pick_replicas_to_probe(5, 0);
+        assert!(replicas.is_empty());
+    }
 }
 
