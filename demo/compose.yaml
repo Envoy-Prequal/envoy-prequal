@@ -1,0 +1,21 @@
+services:
+  responder:
+    build:
+      context: ../service
+    image: service-base:latest
+    ports:
+      - "3100:3000"
+      - "8180:8080"
+      - "9911:9901"
+    volumes:
+      - ../envoy/responder.yaml:/etc/envoy/responder.yaml:ro
+      - ../target/release/libprequal_responder.so:/envoy/extensions/libprequal_responder.so:ro
+    environment:
+      PORT: 3001
+      WORKER_POOL_SIZE: 4
+      HASH_CALCULATIONS: 5000000
+      HASH_CALCULATIONS_SD: 500000
+      RANDOM_ARRAY_ACCESSES: 500
+      RANDOM_ARRAY_ACCESSES_SD: 100
+      IO_OPERATIONS: 20
+      IO_OPERATIONS_SD: 4

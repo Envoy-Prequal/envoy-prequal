@@ -1,0 +1,75 @@
+static_resources:
+  listeners:
+    - name: data
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 3000 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: data
+                codec_type: AUTO
+                route_config:
+                  virtual_hosts:
+                    - name: local
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route: { cluster: local_backend }
+                http_filters:
+                  - name: prequal_responder
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilter
+                      dynamic_module_config:
+                        name: prequal_responder
+                      filter_name: prequal_responder
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+
+    - name: probe
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 8080 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: probe
+                codec_type: AUTO
+                http2_protocol_options:
+                  max_concurrent_streams: 256
+                route_config:
+                  virtual_hosts:
+                    - name: probe
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route: { cluster: local_backend }
+                http_filters:
+                  - name: prequal_responder
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilter
+                      dynamic_module_config:
+                        name: prequal_responder
+                      filter_name: prequal_responder
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+
+  clusters:
+    - name: local_backend
+      type: STATIC
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: local_backend
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: 127.0.0.1, port_value: 3001 }
+
+admin:
+  address:
+    socket_address: { address: 0.0.0.0, port_value: 9901 }
