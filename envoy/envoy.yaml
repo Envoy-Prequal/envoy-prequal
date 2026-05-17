@@ -39,8 +39,8 @@ static_resources:
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.dynamic_modules.v3.DynamicModulesLoadBalancerConfig
                 dynamic_module_config:
-                  name: my_lb
-                lb_policy_name: my_lb
+                  name: prequal
+                lb_policy_name: prequal
       load_assignment:
         cluster_name: backend
         endpoints:

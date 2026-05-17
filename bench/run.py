@@ -2,27 +2,89 @@
 """Run the bench: build, up, wait, nighthawk, save, down.
 All config lives in docker-compose.yml and envoy/envoy.yaml."""
 
+import argparse
 import datetime as dt
 import json
+import os
 import re
 import subprocess
 import sys
 import time
+import traceback
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RESULTS = ROOT / "bench" / "results"
+BENCH = ROOT / "bench"
+RESULTS = BENCH / "results"
 ADMIN = "http://localhost:9901"
 PCTS = [(0.5, "p50"), (0.95, "p95"), (0.99, "p99"), (0.999, "p999")]
 MEMBERSHIP_RE = re.compile(
-    r"^cluster\.backend\.membership_(total|healthy):\s*(\d+)", re.M)
+    r"^cluster\.backend\.membership_(total|healthy):\s*(\d+)", re.M
+)
+
+
+# https://www.envoyproxy.io/docs/envoy/latest/api-v3/config/load_balancing_policies/load_balancing_policies#envoy-v3-api-config-load-balancer-policies
+POLICIES = {
+    "round_robin": """
+        - typed_extension_config:
+              name: envoy.load_balancing_policies.round_robin
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.round_robin.v3.RoundRobin
+    """,
+    "least_request": """
+        - typed_extension_config:
+              name: envoy.load_balancing_policies.least_request
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.least_request.v3.LeastRequest
+                choice_count: 2
+                selection_method: N_CHOICES
+    """,
+    "random": """
+        - typed_extension_config:
+              name: envoy.load_balancing_policies.random
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.random.v3.Random
+    """,
+    "peak_ewma": """
+        - typed_extension_config:
+              name: envoy.load_balancing_policies.peak_ewma
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.peak_ewma.v3alpha.PeakEwma
+    """,
+    "prequal": """
+        - typed_extension_config:
+              name: envoy.load_balancing_policies.dynamic_modules
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.dynamic_modules.v3.DynamicModulesLoadBalancerConfig
+                dynamic_module_config:
+                  name: prequal
+                lb_policy_name: prequal
+    """,
+}
+
+HTTP_FILTERS = {
+    "peak_ewma": """
+                  # HTTP filter configuration - required for RTT measurement
+                  - name: envoy.filters.http.peak_ewma
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.peak_ewma.v3alpha.PeakEwmaConfig
+    """,
+}
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Run benchmark and save results")
+    parser.add_argument("--policy", default="prequal", help="policy name")
+    parser.add_argument("--profile", default="realistic", help="profile name")
+    return parser.parse_args()
 
 
 def compose(*args, check=True, **kwargs):
-    return subprocess.run(["docker", "compose", *args], cwd=ROOT,
-                          text=True, check=check, **kwargs)
+    return subprocess.run(
+        ["docker", "compose", *args], cwd=ROOT, text=True, check=check, **kwargs
+    )
 
 
 def get(path, timeout=5):
@@ -48,7 +110,9 @@ def wait_healthy(timeout=120):
     last_total = stable = 0
     while time.time() < deadline:
         try:
-            membership = {k: int(v) for k, v in MEMBERSHIP_RE.findall(get("/stats", timeout=2))}
+            membership = {
+                k: int(v) for k, v in MEMBERSHIP_RE.findall(get("/stats", timeout=2))
+            }
             total = membership.get("total", 0)
             healthy = membership.get("healthy", 0)
             if total > 0 and total == healthy:
@@ -63,8 +127,18 @@ def wait_healthy(timeout=120):
 
 
 def run_nighthawk():
-    proc = compose("run", "--rm", "-T", "nighthawk",
-                   capture_output=True, check=False)
+    proc = compose(
+        "--profile",
+        "bench",
+        "--profile",
+        "nighthawk",
+        "run",
+        "--rm",
+        "-T",
+        "nighthawk",
+        capture_output=True,
+        check=False,
+    )
     json_start = proc.stdout.find("{")
     if json_start < 0:
         sys.stderr.write(proc.stderr)
@@ -93,15 +167,39 @@ def summarize(nighthawk):
     return {"counters": counters, "statistics": stats}
 
 
+def generate_config(out_dir, policy):
+    template = (BENCH / "envoy.tmpl.yaml").read_text()
+    config = template.replace("###LOAD_BALANCING_POLICY###", POLICIES[policy]).replace(
+        "###HTTP_FILTER###", HTTP_FILTERS.get(policy, "")
+    )
+    (out_dir / "envoy.yaml").write_text(config)
+
+
 def main():
-    out_dir = RESULTS / dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
+    args = parse_args()
+    timestamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
+    out_dir = RESULTS / f"{args.policy}-{args.profile}-{timestamp}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
         with step("build rust module"):
-            compose("run", "--rm", "--build", "my-lb-builder")
+            compose("--profile", "build", "run", "--rm", "--build", "builder")
+        with step("generate envoy config"):
+            generate_config(out_dir, args.policy)
         with step("start containers"):
-            compose("up", "-d", "--build")
+            os.environ["ENVOY_CONFIG_PATH"] = str(out_dir / "envoy.yaml")
+            compose(
+                "--profile", "bench", "--profile", args.profile, "up", "-d", "--build"
+            )
+            compose_config = compose(
+                "--profile",
+                "bench",
+                "--profile",
+                args.profile,
+                "config",
+                capture_output=True,
+            ).stdout
+            (out_dir / "compose.yml").write_text(compose_config)
         with step("wait for cluster"):
             replicas = wait_healthy()
         post("/reset_counters")
@@ -110,13 +208,16 @@ def main():
 
         (out_dir / "nighthawk.json").write_text(json.dumps(nighthawk, indent=2))
         (out_dir / "envoy_stats.txt").write_text(get("/stats", timeout=10))
-        (out_dir / "compose.yml").write_text(compose("config", capture_output=True).stdout)
-        (out_dir / "envoy.yaml").write_text((ROOT / "envoy" / "envoy.yaml").read_text())
-        (out_dir / "summary.json").write_text(json.dumps(summarize(nighthawk), indent=2))
+        (out_dir / "summary.json").write_text(
+            json.dumps(summarize(nighthawk), indent=2)
+        )
         print(f"\n=> {replicas} backends, results in {out_dir}")
+    except Exception:
+        (out_dir / "error.log").write_text(traceback.format_exc())
+        raise
     finally:
         with step("tear down"):
-            compose("down", "-v", check=False)
+            compose("--profile", "*", "down", "-v", check=False)
 
 
 if __name__ == "__main__":

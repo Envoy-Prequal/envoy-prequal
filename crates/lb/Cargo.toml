@@ -1,0 +1,14 @@
+[package]
+name = "prequal-lb"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "prequal"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+envoy-proxy-dynamic-modules-rust-sdk.workspace = true
+tokio.workspace = true
+rand.workspace = true

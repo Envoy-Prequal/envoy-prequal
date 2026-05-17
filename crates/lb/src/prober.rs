@@ -4,8 +4,6 @@ use tokio::runtime::{Runtime, Handle};
 use rand::seq::index::sample;
 use rand::rngs::ThreadRng;
 use tokio::task::JoinSet;
-use crate::MyLoadBalancer;
-use std::sync::Arc;
 
 static PROBER_RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
