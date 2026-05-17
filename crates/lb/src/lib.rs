@@ -1,5 +1,8 @@
 #![allow(unpredictable_function_pointer_comparisons)]
 
+mod hcl;
+mod probe_pool;
+
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use std::sync::Arc;
 
