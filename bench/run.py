@@ -74,7 +74,6 @@ HTTP_FILTERS = {
 }
 
 
-
 def parse_args():
     parser = argparse.ArgumentParser(description="Run benchmark and save results")
     parser.add_argument("--policy", default="prequal", help="policy name")
@@ -128,7 +127,18 @@ def wait_healthy(timeout=120):
 
 
 def run_nighthawk():
-    proc = compose("run", "--rm", "-T", "nighthawk", capture_output=True, check=False)
+    proc = compose(
+        "--profile",
+        "bench",
+        "--profile",
+        "nighthawk",
+        "run",
+        "--rm",
+        "-T",
+        "nighthawk",
+        capture_output=True,
+        check=False,
+    )
     json_start = proc.stdout.find("{")
     if json_start < 0:
         sys.stderr.write(proc.stderr)
@@ -159,8 +169,9 @@ def summarize(nighthawk):
 
 def generate_config(out_dir, policy):
     template = (BENCH / "envoy.tmpl.yaml").read_text()
-    config = template.replace("###LOAD_BALANCING_POLICY###", POLICIES[policy]) \
-            .replace("###HTTP_FILTER###", HTTP_FILTERS.get(policy, ""))
+    config = template.replace("###LOAD_BALANCING_POLICY###", POLICIES[policy]).replace(
+        "###HTTP_FILTER###", HTTP_FILTERS.get(policy, "")
+    )
     (out_dir / "envoy.yaml").write_text(config)
 
 
@@ -177,8 +188,17 @@ def main():
             generate_config(out_dir, args.policy)
         with step("start containers"):
             os.environ["ENVOY_CONFIG_PATH"] = str(out_dir / "envoy.yaml")
-            compose("--profile", "bench", "--profile", args.profile, "up", "-d", "--build")
-            compose_config = compose("--profile", "bench", "--profile", args.profile, "config", capture_output=True).stdout
+            compose(
+                "--profile", "bench", "--profile", args.profile, "up", "-d", "--build"
+            )
+            compose_config = compose(
+                "--profile",
+                "bench",
+                "--profile",
+                args.profile,
+                "config",
+                capture_output=True,
+            ).stdout
             (out_dir / "compose.yml").write_text(compose_config)
         with step("wait for cluster"):
             replicas = wait_healthy()
@@ -188,8 +208,9 @@ def main():
 
         (out_dir / "nighthawk.json").write_text(json.dumps(nighthawk, indent=2))
         (out_dir / "envoy_stats.txt").write_text(get("/stats", timeout=10))
-        (out_dir / "envoy.yaml").write_text((ROOT / "envoy" / "envoy.yaml").read_text())
-        (out_dir / "summary.json").write_text(json.dumps(summarize(nighthawk), indent=2))
+        (out_dir / "summary.json").write_text(
+            json.dumps(summarize(nighthawk), indent=2)
+        )
         print(f"\n=> {replicas} backends, results in {out_dir}")
     except Exception:
         (out_dir / "error.log").write_text(traceback.format_exc())

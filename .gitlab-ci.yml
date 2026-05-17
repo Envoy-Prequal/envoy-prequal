@@ -1,3 +1,8 @@
+stages:
+  - static_checks
+  - tests
+  - bench
+
 # https://doc.rust-lang.org/stable/clippy/continuous_integration/gitlab.html
 # Make sure CI fails on all warnings, including Clippy lints
 variables:
@@ -34,6 +39,7 @@ variables:
 
 clippy_check:
   image: rust:latest
+  stage: static_checks
   extends: .rust_cache
   script:
     - apt-get update
@@ -43,35 +49,23 @@ clippy_check:
 
 rustfmt_check:
   image: rust:latest
+  stage: static_checks
   extends: .rust_cache
   script:
     - rustup component add rustfmt --toolchain nightly
     - cargo +nightly fmt --all -- --check
 
-cargo_test:
-  image: rust:latest
-  extends: .rust_cache
-  script:
-    - apt-get update
-    - apt-get -y install clang
-    - cargo test --workspace
-
 pylint_check:
   image: python:slim-bookworm
+  stage: static_checks
   extends: .pip_cache
   script:
     - pip install pylint
     - python -m pylint $PWD
 
-black_check:
-  image: python:slim-bookworm
-  extends: .pip_cache
-  script:
-    - pip install black
-    - python -m black $PWD
-
 typescript_check:
   image: node:jod-alpine
+  stage: static_checks
   extends: .npm_cache
   script:
     - cd service
@@ -80,8 +74,64 @@ typescript_check:
 
 npm_security_audit:
   image: node:jod-alpine
+  stage: static_checks
   extends: .npm_cache
   script:
     - cd service
     - npm ci --cache .npm --prefer-offline
     - npm audit --audit-level=moderate
+
+black_check:
+  image: python:slim-bookworm
+  stage: static_checks
+  extends: .pip_cache
+  script:
+    - pip install black
+    - python -m black --check $PWD
+  
+cargo_test:
+  image: rust:latest
+  stage: tests
+  extends: .rust_cache
+  script:
+    - apt-get update
+    - apt-get -y install clang
+    - cargo test --workspace
+
+run_bench:
+  image: python:slim-bookworm
+  stage: bench
+  only:
+    - main
+  # Benchmarks are slightly flaky, and indicators rather than problems themselves, so allow failure but still report them
+  allow_failure: true
+  script:
+    - apt-get update && apt-get -y install curl unzip
+    - response_file=response.zip
+    - output_dir=$PWD/bench/results
+    - |
+      curl \
+        --fail \
+        --silent \
+        --show-error \
+        --max-time 600 \
+        -X POST "https://basmens.nl/bench" \
+        -H "Content-Type: application/json" \
+        -d '{"commitTag":"'"$CI_COMMIT_SHA"'"}') \
+        -o "$response_file"
+    - unzip -o "$response_file" -d "$output_dir"
+    
+    - benchmarks="$(python $PWD/bench/compare.py)"
+    - echo "$benchmarks"
+    - last_line="$(printf "%s\n" "$benchmarks" | tail -n 1)"
+    - p50="$(printf "%s" "$last_line" | awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/, "", $4); print $4}')"
+    - target_p50=4.5
+    - | # If p50 is not a number (it errored), exit with error, otherwise warning if it's slow and pass otherwise
+      if ! printf "%s" "$p50" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; then
+        echo "error: last run p50 is not a number, the benchmark likely errored" >&2
+        exit 1
+      fi
+      if awk -v p50="$p50" -v target_p50="$target_p50" 'BEGIN { exit (p50 >= target_p50) ? 0 : 1 }'; then
+        echo "error: last run p50 $p50 is >= $target_p50" >&2
+        exit 1
+      fi
