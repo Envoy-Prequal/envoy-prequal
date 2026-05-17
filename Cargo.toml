@@ -8,3 +8,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 envoy-proxy-dynamic-modules-rust-sdk = { git = "https://github.com/envoyproxy/envoy.git", tag = "v1.38.0" }
+rand = "0.10.1"
+tokio = { version = "1.52.3", features = ["full"] }
