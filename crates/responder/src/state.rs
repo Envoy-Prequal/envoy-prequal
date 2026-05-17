@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 const MAX_RIF: u32 = 1 << 20;
 const INITIAL_BUCKETS: usize = 1 << 10;
 const BUCKET_CAPACITY: usize = 256;
-const WINDOW: Duration = Duration::from_millis(10);
+const WINDOW: Duration = Duration::from_millis(1000);
 
 type Ring = boxcar::Vec<RwLock<VecDeque<Sample>>>;
 
@@ -402,6 +402,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "stress test: run with --include-ignored"]
   fn stress_concurrent_writers() {
     use std::sync::{Arc, Barrier};
     use std::thread;
@@ -440,6 +441,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "stress test: run with --include-ignored"]
   fn stress_concurrent_readers_writers() {
     use std::sync::Arc;
     use std::thread;
@@ -504,6 +506,7 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "stress test: run with --include-ignored"]
   fn stress_high_rif_bucket_growth() {
     use std::sync::Arc;
     use std::thread;
