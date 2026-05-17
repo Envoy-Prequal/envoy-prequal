@@ -1,4 +1,5 @@
-#![allow(unpredictable_function_pointer_comparisons)]
+// allow dead code for now because of prober state, but it's not actually fully wired up yet
+#![allow(unpredictable_function_pointer_comparisons, dead_code)]
 
 mod hcl;
 mod probe_pool;
