@@ -1,24 +1,23 @@
-# x- prefix creates a non-deployable service, we use it to just give a scope for these settings
-# &svc lets us later insert this into other services
 x-service-base: &svc
   build:
     context: ./service
   image: service-base:latest
-  expose:
-    - "3000"
-  environment: &svc-env
-      PORT: 3000
-      WORKER_POOL_SIZE: 10
-      HASH_CALCULATIONS: 0
-      HASH_CALCULATIONS_SD: 0
-      IO_OPERATIONS: 0
-      IO_OPERATIONS_SD: 0
-      RANDOM_ARRAY_ACCESSES: 0
-      RANDOM_ARRAY_ACCESSES_SD: 0
+  volumes:
+    - ./envoy/responder.yaml:/etc/envoy/responder.yaml:ro
+    - ./target/release/libprequal_responder.so:/envoy/extensions/libprequal_responder.so:ro
   networks:
     default:
       aliases:
         - service
+  environment: &svc-env
+    PORT: 3001
+    WORKER_POOL_SIZE: 10
+    HASH_CALCULATIONS: 0
+    HASH_CALCULATIONS_SD: 0
+    IO_OPERATIONS: 0
+    IO_OPERATIONS_SD: 0
+    RANDOM_ARRAY_ACCESSES: 0
+    RANDOM_ARRAY_ACCESSES_SD: 0
 
 services:
   envoy:
@@ -34,6 +33,8 @@ services:
       - ${ENVOY_CONFIG_PATH:-./envoy/envoy.yaml}:/etc/envoy/envoy.yaml:ro
       - ./target/release/libprequal.so:/envoy/extensions/libprequal.so:ro
 
+  # ── build ──────────────────────────────────────────────────────────────────
+
   builder:
     build:
       context: builder
@@ -45,6 +46,8 @@ services:
     volumes:
       - .:/work
     command: cargo build --release
+
+  # ── load generation ────────────────────────────────────────────────────────
 
   nighthawk:
     image: envoyproxy/nighthawk-dev:latest
@@ -64,6 +67,8 @@ services:
       - http://envoy:10000/work
     depends_on:
       - envoy
+
+  # ── observability ──────────────────────────────────────────────────────────
 
   prometheus:
     image: prom/prometheus:v2.55.0
@@ -92,11 +97,14 @@ services:
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
+  
+  # ── backend workloads ──────────────────────────────────────────────────────
+  # Each backend pod = single container running envoy (sidecar :3000 data, :8080
+  # probe) + node service (loopback :3001). `service` DNS alias resolves to all
+  # replicas; ingress envoy LB picks among them via STRICT_DNS.
 
-  # Edit `deploy.replicas` on each profile below to set the mix.
-  # Set to 0 to omit a profile from the cluster.
+  # ── one-of-each profile ────────────────────────────────────────────────────
 
-  # One of each profile
   cpu_fast:
     <<: *svc
     profiles: ["one-of-each"]
@@ -136,7 +144,7 @@ services:
       RANDOM_ARRAY_ACCESSES_SD: 1000
     deploy:
       replicas: 1
-  
+
   io_fast:
     <<: *svc
     profiles: ["one-of-each"]
@@ -157,7 +165,8 @@ services:
     deploy:
       replicas: 1
 
-  # Realistic profile
+  # ── realistic profile ──────────────────────────────────────────────────────
+  
   fast:
     <<: *svc
     profiles: ["realistic"]

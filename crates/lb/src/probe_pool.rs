@@ -1,44 +1,58 @@
 // Public API has no in-tree callers yet; the selector lands in a later issue.
 #![allow(dead_code)]
 
+use crate::hcl::select_by_hcl;
 use std::time::{Duration, Instant};
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProbeEntry {
   pub replica_idx: u32,
   pub rif: u32,
   pub latency: Duration,
   pub received_at: Instant,
   uses: u32,
-  budget: u32
+  budget: u32,
 }
 
 impl ProbeEntry {
   pub fn new(replica_idx: u32, rif: u32, latency: Duration, received_at: Instant) -> Self {
-    Self { replica_idx, rif, latency, received_at, uses: 0, budget: 0 }
+    Self {
+      replica_idx,
+      rif,
+      latency,
+      received_at,
+      uses: 0,
+      budget: 0,
+    }
   }
 }
 
 #[derive(Clone)]
-enum EvictionRule { Oldest, Worst }
+enum EvictionRule {
+  Oldest,
+  Worst,
+}
 
 impl EvictionRule {
   fn flip(&self) -> Self {
-    match self { Self::Oldest => Self::Worst, Self::Worst => Self::Oldest }
+    match self {
+      Self::Oldest => Self::Worst,
+      Self::Worst => Self::Oldest,
+    }
   }
 }
 
 // Pool of probe responses used by the replica selector.
 pub struct ProbePool {
   entries: Vec<ProbeEntry>, // paper sets size to 16 entries, Vec is fine
-                            // consider switching to VecDeque (ring buf) if actually need
+  // consider switching to VecDeque (ring buf) if actually need
   max_size: usize,
   max_age: Duration,
   b_reuse: f32,
   b_reuse_acc: f32,
   r_remove: f32,
   r_remove_acc: f32,
-  next_eviction_rule: EvictionRule
+  next_eviction_rule: EvictionRule,
 }
 
 impl ProbePool {
@@ -56,7 +70,7 @@ impl ProbePool {
       b_reuse_acc: 0.0,
       r_remove,
       r_remove_acc: 0.0,
-      next_eviction_rule: EvictionRule::Oldest
+      next_eviction_rule: EvictionRule::Oldest,
     }
   }
 
@@ -67,7 +81,11 @@ impl ProbePool {
   /// (FIFO).
   /// Prequal eviction mechanism I.
   pub fn push(&mut self, mut e: ProbeEntry) {
-    if let Some(pos) = self.entries.iter().position(|p| p.replica_idx == e.replica_idx) {
+    if let Some(pos) = self
+      .entries
+      .iter()
+      .position(|p| p.replica_idx == e.replica_idx)
+    {
       if self.entries[pos].received_at >= e.received_at {
         return;
       }
@@ -89,10 +107,13 @@ impl ProbePool {
   /// `Some(true)` if the probe reached its reuse limit and was evicted,
   /// `Some(false)` if it survived, or `None` if no probe for `replica_idx`
   /// exists in the pool.
-  /// 
+  ///
   /// Prequal eviction mechanism II.
   fn mark_used(&mut self, replica_idx: u32) -> Option<bool> {
-    let pos = self.entries.iter().position(|p| p.replica_idx == replica_idx)?;
+    let pos = self
+      .entries
+      .iter()
+      .position(|p| p.replica_idx == replica_idx)?;
     let entry = &mut self.entries[pos];
     entry.uses += 1;
     entry.rif += 1;
@@ -108,17 +129,12 @@ impl ProbePool {
   /// self-send compensation), and applies the per-query "remove worst"
   /// pressure. Pass `picked = None` if the selector fell back to uniform
   /// random because pool occupancy was below the threshold.
-  pub fn on_query(
-    &mut self,
-    now: Instant,
-    picked: Option<u32>,
-    is_hot: impl Fn(&ProbeEntry) -> bool,
-  ) {
+  pub fn on_query(&mut self, now: Instant, picked: Option<u32>) {
     self.evict_expired(now);
     if let Some(r) = picked {
       let _ = self.mark_used(r);
     }
-    self.evict_per_query(is_hot);
+    self.evict_per_query();
   }
 
   /// Read-only iterator over the current probes. Used by the replica selector
@@ -137,7 +153,6 @@ impl ProbePool {
     self.entries.is_empty()
   }
 
-
   fn next_budget(&mut self) -> u32 {
     let floor = self.b_reuse.floor();
     let frac = self.b_reuse - floor;
@@ -150,7 +165,7 @@ impl ProbePool {
       floor as u32
     }
   }
-  
+
   /// Compute the next number of probes to evict.
   /// Uses dithering for fractional rates
   fn next_remove_count(&mut self) -> u32 {
@@ -180,7 +195,10 @@ impl ProbePool {
   /// async probe arrival can deliver responses out of receipt order, so
   /// insertion order is not a safe proxy for age.
   fn remove_oldest(&mut self) {
-    if let Some(pos) = self.entries.iter().enumerate()
+    if let Some(pos) = self
+      .entries
+      .iter()
+      .enumerate()
       .min_by_key(|(_, p)| p.received_at)
       .map(|(i, _)| i)
     {
@@ -195,40 +213,49 @@ impl ProbePool {
     self.entries.retain(|p| p.replica_idx != replica_idx);
   }
 
-  fn evict_per_query(&mut self, is_hot: impl Fn(&ProbeEntry) -> bool) {
+  fn evict_per_query(&mut self) {
     let k = self.next_remove_count();
-    for _ in 0..k {
-      if self.entries.is_empty() { break; }
+    for _ in 0 .. k {
+      if self.entries.is_empty() {
+        break;
+      }
 
       match self.next_eviction_rule {
-        EvictionRule::Oldest => { self.remove_oldest(); },
-        EvictionRule::Worst => { self.remove_worst_hcl(&is_hot); }
+        EvictionRule::Oldest => {
+          self.remove_oldest();
+        },
+        EvictionRule::Worst => {
+          self.remove_worst_hcl();
+        },
       }
 
       self.next_eviction_rule = self.next_eviction_rule.flip();
     }
   }
 
-  fn remove_worst_hcl(&mut self, is_hot: &impl Fn(&ProbeEntry) -> bool) {
-    let hot_worst = self.entries.iter().enumerate()
-      .filter(|(_, p)| is_hot(p))
-      .max_by_key(|(_, p)| p.rif)
-      .map(|(i, _)| i);
-
-    if let Some(i) = hot_worst {
-      self.entries.remove(i);
-      return;
-    }
-
-    let cold_worst = self.entries.iter().enumerate()
-      .max_by_key(|(_, p)| p.latency)
-      .map(|(i, _)| i);
-
-    if let Some(i) = cold_worst {
-      self.entries.remove(i);
+  pub fn select_replica(&self, q_rif: f32) -> Option<u32> {
+    if self.entries.is_empty() {
+      None
+    } else {
+      Some(select_by_hcl(&self.entries, q_rif).replica_idx)
     }
   }
 
+  fn remove_worst_hcl(&mut self) {
+    if self.entries.is_empty() {
+      return;
+    }
+    let q_rif = 0.6; // fixme: magic number, should be configurable?
+    let worst_replica_idx = crate::hcl::select_by_inverse_hcl(&self.entries, q_rif).replica_idx;
+
+    if let Some(pos) = self
+      .entries
+      .iter()
+      .position(|p| p.replica_idx == worst_replica_idx)
+    {
+      self.entries.remove(pos);
+    }
+  }
 }
 
 #[cfg(test)]
@@ -241,6 +268,21 @@ mod tests {
 
   fn pool(max_size: usize, b_reuse: f32, r_remove: f32) -> ProbePool {
     ProbePool::new(max_size, Duration::from_millis(100), b_reuse, r_remove)
+  }
+
+  #[test]
+  fn select_replica_chooses_correct_entry() {
+    let mut p = pool(4, 100.0, 0.0);
+    let t = Instant::now();
+    p.push(entry(1, 100, 20, t)); // hot
+    p.push(entry(2, 50, 20, t)); // cold
+    assert_eq!(p.select_replica(0.5), Some(2)); // selects cold by lowest latency (tied here, but it's the only cold)
+  }
+
+  #[test]
+  fn select_replica_empty_pool_returns_none() {
+    let p = pool(4, 100.0, 0.0);
+    assert_eq!(p.select_replica(0.5), None);
   }
 
   #[test]
@@ -258,9 +300,9 @@ mod tests {
     let mut p = pool(4, 1.0, 0.0);
     let t = Instant::now();
     p.push(entry(1, 9, 99, t + Duration::from_millis(10))); // fresh first
-    p.push(entry(1, 5, 10, t));                             // stale arriving late
+    p.push(entry(1, 5, 10, t)); // stale arriving late
     assert_eq!(p.len(), 1);
-    assert_eq!(p.iter().next().unwrap().rif, 9);            // fresh probe still wins
+    assert_eq!(p.iter().next().unwrap().rif, 9); // fresh probe still wins
   }
 
   #[test]
@@ -302,16 +344,16 @@ mod tests {
   fn evict_per_query_alternates_oldest_then_worst() {
     let mut p = pool(4, 100.0, 1.0);
     let t = Instant::now();
-    p.push(entry(1, 1, 1, t));                                  // oldest
-    p.push(entry(2, 100, 1, t + Duration::from_millis(1)));     // hot
+    p.push(entry(1, 1, 1, t)); // oldest
+    p.push(entry(2, 100, 1, t + Duration::from_millis(1))); // hot
     p.push(entry(3, 1, 50, t + Duration::from_millis(2)));
 
-    p.on_query(t + Duration::from_millis(10), None, |e| e.rif >= 50);
-    assert!(p.iter().all(|e| e.replica_idx != 1));              // oldest gone
+    p.on_query(t + Duration::from_millis(10), None);
+    assert!(p.iter().all(|e| e.replica_idx != 1)); // oldest gone
 
-    p.on_query(t + Duration::from_millis(20), None, |e| e.rif >= 50);
+    p.on_query(t + Duration::from_millis(20), None);
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
-    assert_eq!(r, vec![3]);                                     // hot replica 2 gone
+    assert_eq!(r, vec![3]); // hot replica 2 gone
   }
 
   #[test]
@@ -320,10 +362,10 @@ mod tests {
     let t = Instant::now();
     p.push(entry(1, 0, 1, t));
     p.push(entry(2, 0, 50, t + Duration::from_millis(1)));
-    p.push(entry(3, 0, 200, t + Duration::from_millis(2)));     // max latency
+    p.push(entry(3, 0, 200, t + Duration::from_millis(2))); // max latency
 
-    p.on_query(t + Duration::from_millis(10), None, |_| false); // oldest = 1
-    p.on_query(t + Duration::from_millis(20), None, |_| false); // cold worst = 3
+    p.on_query(t + Duration::from_millis(10), None); // oldest = 1
+    p.on_query(t + Duration::from_millis(20), None); // cold worst = 3
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r, vec![2]);
   }
@@ -332,9 +374,9 @@ mod tests {
   fn evict_expired_drops_aged_probes() {
     let mut p = pool(4, 1.0, 0.0); // max_age = 100ms
     let t = Instant::now();
-    p.push(entry(1, 0, 0, t));                                  // 200ms old at on_query
-    p.push(entry(2, 0, 0, t + Duration::from_millis(150)));     // 50ms old
-    p.on_query(t + Duration::from_millis(200), None, |_| false);
+    p.push(entry(1, 0, 0, t)); // 200ms old at on_query
+    p.push(entry(2, 0, 0, t + Duration::from_millis(150))); // 50ms old
+    p.on_query(t + Duration::from_millis(200), None);
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r, vec![2]);
   }
@@ -344,9 +386,9 @@ mod tests {
     let mut p = pool(4, 2.0, 0.0);
     let t = Instant::now();
     p.push(entry(1, 5, 10, t));
-    p.on_query(t + Duration::from_millis(1), Some(1), |_| false);
-    assert_eq!(p.iter().next().unwrap().rif, 6);                // self-send compensation
-    p.on_query(t + Duration::from_millis(2), Some(1), |_| false);
-    assert!(p.is_empty());                                      // budget=2 reached
+    p.on_query(t + Duration::from_millis(1), Some(1));
+    assert_eq!(p.iter().next().unwrap().rif, 6); // self-send compensation
+    p.on_query(t + Duration::from_millis(2), Some(1));
+    assert!(p.is_empty()); // budget=2 reached
   }
 }
