@@ -57,7 +57,7 @@ rustfmt_check:
 
 pylint_check:
   image: python:slim-bookworm
-  stage: static_check
+  stage: static_checks
   extends: .pip_cache
   script:
     - pip install pylint
