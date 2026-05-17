@@ -1,4 +1,3 @@
-# x- prefix = non-deployable extension field (YAML anchor scope only)
 x-service-base: &svc
   build:
     context: ./service
@@ -34,126 +33,6 @@ services:
       - ${ENVOY_CONFIG_PATH:-./envoy/envoy.yaml}:/etc/envoy/envoy.yaml:ro
       - ./target/release/libprequal.so:/envoy/extensions/libprequal.so:ro
 
-  # ── backend workloads ──────────────────────────────────────────────────────
-  # Each backend pod = single container running envoy (sidecar :3000 data, :8080
-  # probe) + node service (loopback :3001). `service` DNS alias resolves to all
-  # replicas; ingress envoy LB picks among them via STRICT_DNS.
-
-  # ── realistic profile ──────────────────────────────────────────────────────
-
-  fast:
-    <<: *svc
-    profiles: ["realistic"]
-    environment:
-      <<: *svc-env
-      PROFILE: fast
-      HASH_CALCULATIONS: 30000
-      HASH_CALCULATIONS_SD: 6000
-      RANDOM_ARRAY_ACCESSES: 30
-      RANDOM_ARRAY_ACCESSES_SD: 6
-      IO_OPERATIONS: 3
-      IO_OPERATIONS_SD: 1
-    deploy:
-      replicas: 5
-
-  medium:
-    <<: *svc
-    profiles: ["realistic"]
-    environment:
-      <<: *svc-env
-      PROFILE: medium
-      HASH_CALCULATIONS: 200000
-      HASH_CALCULATIONS_SD: 40000
-      RANDOM_ARRAY_ACCESSES: 1000
-      RANDOM_ARRAY_ACCESSES_SD: 200
-      IO_OPERATIONS: 100
-      IO_OPERATIONS_SD: 20
-    deploy:
-      replicas: 3
-
-  slow:
-    <<: *svc
-    profiles: ["realistic"]
-    environment:
-      <<: *svc-env
-      PROFILE: slow
-      HASH_CALCULATIONS: 1000000
-      HASH_CALCULATIONS_SD: 200000
-      RANDOM_ARRAY_ACCESSES: 200
-      RANDOM_ARRAY_ACCESSES_SD: 40
-      IO_OPERATIONS: 20
-      IO_OPERATIONS_SD: 4
-    deploy:
-      replicas: 2
-
-  # ── one-of-each profile ────────────────────────────────────────────────────
-
-  cpu_fast:
-    <<: *svc
-    profiles: ["one-of-each"]
-    environment:
-      <<: *svc-env
-      PROFILE: cpu_fast
-      HASH_CALCULATIONS: 100000
-      HASH_CALCULATIONS_SD: 20000
-    deploy:
-      replicas: 1
-
-  cpu_slow:
-    <<: *svc
-    profiles: ["one-of-each"]
-    environment:
-      <<: *svc-env
-      PROFILE: cpu_slow
-      HASH_CALCULATIONS: 5000000
-      HASH_CALCULATIONS_SD: 1000000
-    deploy:
-      replicas: 1
-
-  ram_fast:
-    <<: *svc
-    profiles: ["one-of-each"]
-    environment:
-      <<: *svc-env
-      PROFILE: ram_fast
-      RANDOM_ARRAY_ACCESSES: 100
-      RANDOM_ARRAY_ACCESSES_SD: 20
-    deploy:
-      replicas: 1
-
-  ram_slow:
-    <<: *svc
-    profiles: ["one-of-each"]
-    environment:
-      <<: *svc-env
-      PROFILE: ram_slow
-      RANDOM_ARRAY_ACCESSES: 5000
-      RANDOM_ARRAY_ACCESSES_SD: 1000
-    deploy:
-      replicas: 1
-
-  io_fast:
-    <<: *svc
-    profiles: ["one-of-each"]
-    environment:
-      <<: *svc-env
-      PROFILE: io_fast
-      IO_OPERATIONS: 8
-      IO_OPERATIONS_SD: 1
-    deploy:
-      replicas: 1
-
-  io_slow:
-    <<: *svc
-    profiles: ["one-of-each"]
-    environment:
-      <<: *svc-env
-      PROFILE: io_slow
-      IO_OPERATIONS: 50
-      IO_OPERATIONS_SD: 10
-    deploy:
-      replicas: 1
-
   # ── build ──────────────────────────────────────────────────────────────────
 
   builder:
@@ -172,13 +51,13 @@ services:
 
   nighthawk:
     image: envoyproxy/nighthawk-dev:latest
-    profiles: ["bench"]
+    profiles: ["nighthawk"] # Not run with bench, run.py runs it separately
     entrypoint: nighthawk_client
     command:
       - --rps
-      - "200"
+      - "250"
       - --duration
-      - "30"
+      - "90"
       - --concurrency
       - "2"
       - --connections
@@ -218,3 +97,114 @@ services:
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
+  
+  # ── backend workloads ──────────────────────────────────────────────────────
+  # Each backend pod = single container running envoy (sidecar :3000 data, :8080
+  # probe) + node service (loopback :3001). `service` DNS alias resolves to all
+  # replicas; ingress envoy LB picks among them via STRICT_DNS.
+
+  # ── one-of-each profile ────────────────────────────────────────────────────
+
+  cpu_fast:
+    <<: *svc
+    profiles: ["one-of-each"]
+    environment:
+      <<: *svc-env
+      HASH_CALCULATIONS: 100000
+      HASH_CALCULATIONS_SD: 20000
+    deploy:
+      replicas: 1
+
+  cpu_slow:
+    <<: *svc
+    profiles: ["one-of-each"]
+    environment:
+      <<: *svc-env
+      HASH_CALCULATIONS: 5000000
+      HASH_CALCULATIONS_SD: 1000000
+    deploy:
+      replicas: 1
+
+  ram_fast:
+    <<: *svc
+    profiles: ["one-of-each"]
+    environment:
+      <<: *svc-env
+      RANDOM_ARRAY_ACCESSES: 100
+      RANDOM_ARRAY_ACCESSES_SD: 20
+    deploy:
+      replicas: 1
+
+  ram_slow:
+    <<: *svc
+    profiles: ["one-of-each"]
+    environment:
+      <<: *svc-env
+      RANDOM_ARRAY_ACCESSES: 5000
+      RANDOM_ARRAY_ACCESSES_SD: 1000
+    deploy:
+      replicas: 1
+
+  io_fast:
+    <<: *svc
+    profiles: ["one-of-each"]
+    environment:
+      <<: *svc-env
+      IO_OPERATIONS: 8
+      IO_OPERATIONS_SD: 1
+    deploy:
+      replicas: 1
+
+  io_slow:
+    <<: *svc
+    profiles: ["one-of-each"]
+    environment:
+      <<: *svc-env
+      IO_OPERATIONS: 50
+      IO_OPERATIONS_SD: 10
+    deploy:
+      replicas: 1
+
+  # ── realistic profile ──────────────────────────────────────────────────────
+
+  fast:
+    <<: *svc
+    profiles: ["realistic"]
+    environment:
+      <<: *svc-env
+      HASH_CALCULATIONS: 90000
+      HASH_CALCULATIONS_SD: 18000
+      RANDOM_ARRAY_ACCESSES: 90
+      RANDOM_ARRAY_ACCESSES_SD: 18
+      IO_OPERATIONS: 9
+      IO_OPERATIONS_SD: 3
+    deploy:
+      replicas: 5
+      
+  medium:
+    <<: *svc
+    profiles: ["realistic"]
+    environment:
+      <<: *svc-env
+      HASH_CALCULATIONS: 600000
+      HASH_CALCULATIONS_SD: 120000
+      RANDOM_ARRAY_ACCESSES: 3000
+      RANDOM_ARRAY_ACCESSES_SD: 600
+      IO_OPERATIONS: 300
+      IO_OPERATIONS_SD: 60
+    deploy:
+      replicas: 3
+
+  slow:
+    <<: *svc
+    profiles: ["realistic"]
+    environment:
+      <<: *svc-env
+      HASH_CALCULATIONS: 3000000
+      HASH_CALCULATIONS_SD: 600000
+      RANDOM_ARRAY_ACCESSES: 600
+      RANDOM_ARRAY_ACCESSES_SD: 120
+      IO_OPERATIONS: 60
+      IO_OPERATIONS_SD: 12
+    deploy:
+      replicas: 2
