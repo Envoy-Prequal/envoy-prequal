@@ -55,9 +55,9 @@ services:
     entrypoint: nighthawk_client
     command:
       - --rps
-      - "200"
+      - "250"
       - --duration
-      - "30"
+      - "90"
       - --concurrency
       - "2"
       - --connections
@@ -166,7 +166,7 @@ services:
       replicas: 1
 
   # ── realistic profile ──────────────────────────────────────────────────────
-  
+
   fast:
     <<: *svc
     profiles: ["realistic"]
