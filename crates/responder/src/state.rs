@@ -129,7 +129,6 @@ fn bucket(r: &Ring, rif: u32) -> &RwLock<VecDeque<Sample>> {
   }
 }
 
-
 /// Return the current number of requests in flight.
 pub fn current_rif() -> u32 {
   state().current_rif()
@@ -239,7 +238,6 @@ fn median<A: smallvec::Array<Item = u32>>(v: &mut SmallVec<A>) -> u32 {
   let mid = v.len() / 2;
   *v.select_nth_unstable(mid).1
 }
-
 
 #[cfg(test)]
 pub(crate) fn reset_rif_for_tests() {

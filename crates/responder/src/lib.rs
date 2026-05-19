@@ -175,7 +175,6 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
   }
 }
 
-
 #[cfg(test)]
 mod tests {
   use super::*;
