@@ -3,8 +3,28 @@ global:
   evaluation_interval: 5s
 
 scrape_configs:
+  # Ingress envoy admin stats (the LB).
   - job_name: envoy
     metrics_path: /stats/prometheus
     static_configs:
       - targets:
           - envoy:9901
+
+  # Each backend container's bundled sidecar envoy admin — exposes the
+  # `prequal_responder_*` metrics from the dynamic module (RIF gauge,
+  # probe/sample counters, probe-handler latency histogram).
+  # DNS A lookup on the `service` alias returns one record per replica.
+  - job_name: service_sidecars
+    metrics_path: /stats/prometheus
+    dns_sd_configs:
+      - names: ['service']
+        type: A
+        port: 9901
+        refresh_interval: 5s
+
+  # Per-container CPU/memory from cAdvisor. Metrics carry `name`, `image`, and
+  # `container_label_*` labels. The CPU panels filter on `image="service-base:latest"`.
+  - job_name: cadvisor
+    static_configs:
+      - targets: ['cadvisor:8080']
+
