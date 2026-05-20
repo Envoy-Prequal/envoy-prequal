@@ -181,6 +181,9 @@ def main():
     out_dir = RESULTS / f"{args.policy}-{args.profile}-{timestamp}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    profiles = ["--profile", "bench", "--profile", "grafana",
+                "--profile", args.profile]
+
     try:
         with step("build rust module"):
             compose("--profile", "build", "run", "--rm", "--build", "builder")
@@ -188,18 +191,12 @@ def main():
             generate_config(out_dir, args.policy)
         with step("start containers"):
             os.environ["ENVOY_CONFIG_PATH"] = str(out_dir / "envoy.yaml")
-            compose(
-                "--profile", "bench", "--profile", args.profile, "up", "-d", "--build"
-            )
+            compose(*profiles, "up", "-d", "--build")
             compose_config = compose(
-                "--profile",
-                "bench",
-                "--profile",
-                args.profile,
-                "config",
-                capture_output=True,
+                *profiles, "config", capture_output=True,
             ).stdout
             (out_dir / "compose.yml").write_text(compose_config)
+            print("    grafana: http://localhost:3000  (admin/admin)")
         with step("wait for cluster"):
             replicas = wait_healthy()
         post("/reset_counters")
