@@ -225,7 +225,7 @@ impl ProbePool {
           self.remove_oldest();
         },
         EvictionRule::Worst => {
-          self.remove_worst_hcl();
+          self.remove_worst_hcl(0.6); // Default q_rif for eviction
         },
       }
 
@@ -241,11 +241,10 @@ impl ProbePool {
     }
   }
 
-  fn remove_worst_hcl(&mut self) {
+  fn remove_worst_hcl(&mut self, q_rif: f32) {
     if self.entries.is_empty() {
       return;
     }
-    let q_rif = 0.6; // fixme: magic number, should be configurable?
     let worst_replica_idx = crate::hcl::select_by_inverse_hcl(&self.entries, q_rif).replica_idx;
 
     if let Some(pos) = self
