@@ -101,8 +101,6 @@ cargo_test:
 run_bench:
   image: python:slim-bookworm
   stage: bench
-  only:
-    - main
   # Benchmarks are slightly flaky, and indicators rather than problems themselves, so allow failure but still report them
   allow_failure: true
   script:
@@ -117,7 +115,7 @@ run_bench:
         --max-time 600 \
         -X POST "https://basmens.nl/bench" \
         -H "Content-Type: application/json" \
-        -d '{"commitTag":"'"$CI_COMMIT_SHA"'"}') \
+        -d '{"commitTag":"'"$CI_COMMIT_SHA"'"}' \
         -o "$response_file"
     - unzip -o "$response_file" -d "$output_dir"
     
