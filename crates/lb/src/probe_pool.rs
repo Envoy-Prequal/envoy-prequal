@@ -215,7 +215,7 @@ impl ProbePool {
 
   fn evict_per_query(&mut self) {
     let k = self.next_remove_count();
-    for _ in 0 .. k {
+    for _ in 0..k {
       if self.entries.is_empty() {
         break;
       }

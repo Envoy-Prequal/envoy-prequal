@@ -1,5 +1,5 @@
 // allow dead code for now because of prober state, but it's not actually fully wired up yet
-#![allow(unpredictable_function_pointer_comparisons)]
+#![allow(unpredictable_function_pointer_comparisons, dead_code)]
 
 mod hcl;
 mod probe_pool;
@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-
 fn program_init() -> bool {
   true
 }
@@ -24,17 +23,16 @@ fn new_lb_config(
 ) -> Option<Box<dyn LoadBalancerConfig>> {
   // TODO: load settings from config file
 
-
   let max_size: usize = 16; // The maximum number of entries to keep in the pool
   let max_age = Duration::from_millis(100); // How long a probe is considered fresh/valid
   let b_reuse: f32 = 2.0; // The reuse budget (how many times a probe can be used before eviction)
   let r_remove: f32 = 0.5; // The per-query algorithmic eviction pressure (remove worst/oldest probes)
 
-
-
   Some(Box::new(PrequalLbConfig {
     envoy_lb_config,
-    probe_pool: Arc::new(Mutex::new(probe_pool::ProbePool::new(max_size, max_age, b_reuse, r_remove))),
+    probe_pool: Arc::new(Mutex::new(probe_pool::ProbePool::new(
+      max_size, max_age, b_reuse, r_remove,
+    ))),
   }))
 }
 
@@ -72,12 +70,20 @@ impl LoadBalancer for PrequalLoadBalancer {
       return None;
     }
 
-    prober::send_probes(envoy_lb, &mut self.prober_state, probe_rate, healthy_host_count, self.probe_pool.clone());
-    
+    prober::send_probes(
+      envoy_lb,
+      &mut self.prober_state,
+      probe_rate,
+      healthy_host_count,
+      self.probe_pool.clone(),
+    );
+
     let mut pool = self.probe_pool.lock().unwrap();
-    
+
     let selected_index = if pool.len() >= 2 {
-      pool.select_replica(q_rif).unwrap_or_else(|| rand::rng().random_range(0..healthy_host_count) as u32)
+      pool
+        .select_replica(q_rif)
+        .unwrap_or_else(|| rand::rng().random_range(0..healthy_host_count) as u32)
     } else {
       rand::rng().random_range(0..healthy_host_count) as u32
     };
