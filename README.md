@@ -17,6 +17,7 @@ LB prober → sidecar:8080/probe  (HTTP/2 h2c)
 - **`envoy`** — ingress LB on `:10000`, uses `libprequal.so` for host selection
 - **`*_sidecar`** — per-backend Envoy sidecar running `libprequal_responder.so`; intercepts data traffic on `:3000`, serves probe signal on `:8080`
 - **service replicas** — Node/TypeScript app with parametrized hash / random-array / IO workload, internal port `:3001`
+- **`config-server`** — HTTP service on `:8080` for reading and updating `PrequalLbConfig` at runtime; writes to `envoy/cds.yaml`, which Envoy hot-reloads automatically
 - **Prometheus** — scrapes Envoy admin stats every 5 s (`localhost:9090`)
 - **Grafana** — pre-provisioned dashboard (`localhost:3000`, `admin`/`admin`)
 
@@ -26,8 +27,8 @@ LB prober → sidecar:8080/probe  (HTTP/2 h2c)
 |------|------|
 | `:10000` | Envoy ingress (external traffic entry) |
 | `:9901` | Envoy admin / stats |
+| `:8080` | config-server — `GET/PATCH /config` (host); sidecar probe listener — `GET /probe` (internal) |
 | `:3000` | Sidecar data listener → service; also Grafana UI |
-| `:8080` | Sidecar probe listener (HTTP/2 h2c, `GET /probe`) |
 | `:3001` | service, internal only |
 
 ### Probe wire format
@@ -82,6 +83,28 @@ docker compose --profile "*" down -v                                # stop and r
 
 Grafana dashboard: `http://localhost:3000` (`admin` / `admin`).  
 Envoy admin / stats: `http://localhost:9901`.
+
+### Runtime config
+
+The `PrequalLbConfig` parameters can be read and updated while the stack is running:
+
+```bash
+curl http://localhost:8080/config                                   # read current config
+curl -X PATCH http://localhost:8080/config \
+  -H 'Content-Type: application/json' \
+  -d '{"q_rif": 0.8, "pool_size": 32}'                            # update fields
+```
+
+All six fields are optional in a PATCH — omitted fields are left unchanged. Envoy picks up the new config automatically; no restart needed.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `q_rif` | float | `0.75` | RIF quantile for hot/cold classification |
+| `probe_rate` | float | `1.0` | Probe requests per incoming request |
+| `pool_size` | integer | `16` | Max probe responses retained in pool |
+| `max_age_ms` | integer | `500` | Max age of a pool entry in milliseconds |
+| `b_reuse` | float | `2.0` | Per-probe reuse budget |
+| `r_remove` | float | `0.5` | Per-query eviction rate |
 
 ## Benchmark
 
