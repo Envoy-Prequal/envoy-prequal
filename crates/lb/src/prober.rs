@@ -76,7 +76,7 @@ pub fn send_probes(
   let replica_ips = pick_replicas_to_probe(probe_amount, healthy_host_count)
     .iter()
     .filter_map(|index| {
-      let address = envoy_lb.get_host_address(0, *index)?;
+      let address = envoy_lb.get_healthy_host_address(0, *index)?;
       Some(Replica {
         index: *index,
         address,
