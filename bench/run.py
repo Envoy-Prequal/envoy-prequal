@@ -212,6 +212,7 @@ def main():
         print(f"\n=> {replicas} backends, results in {out_dir}")
     except Exception:
         (out_dir / "error.log").write_text(traceback.format_exc())
+        print(f"\n=> Errored, find error log in {out_dir}")
         raise
     finally:
         with step("tear down"):

@@ -115,7 +115,7 @@ run_bench:
         --max-time 600 \
         -X POST "https://basmens.nl/bench" \
         -H "Content-Type: application/json" \
-        -d '{"commitTag":"'"$CI_COMMIT_SHA"'"}' \
+        -d '{"commitSha":"'"$CI_COMMIT_SHA"'"}' \
         -o "$response_file"
     - unzip -o "$response_file" -d "$output_dir"
     
