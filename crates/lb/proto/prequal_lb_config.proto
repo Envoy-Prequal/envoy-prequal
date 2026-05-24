@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package prequal.lb.v1;
+
+// Tunable parameters for the Prequal load-balancing policy, exposed as a
+// typed protobuf message in Envoy's xDS config surface.  All fields are
+// optional; omitting one selects the paper-recommended default at runtime.
+message PrequalLbConfig {
+  // Quantile of the RIF distribution used to classify replicas as hot or cold.
+  // Paper (§4) recommends 0.6–0.9.  Zero (= omitted) uses 0.75.
+  optional float q_rif = 1;
+
+  // Number of probe requests sent per incoming request.
+  // Zero (= omitted) uses 1.0.
+  optional float probe_rate = 2;
+
+  // Maximum number of probe responses retained in the pool.  Paper uses 16.
+  // Zero (= omitted) uses 16.
+  optional uint32 pool_size = 3;
+
+  // Maximum age of a probe response in milliseconds before it is expired.
+  // Zero (= omitted) uses 500.
+  optional uint32 max_age_ms = 4;
+
+  // Per-probe reuse budget: how many selection uses each pool entry gets.
+  // Paper formula 1: reuselimit = max{1, (1+δ)/((1-m/n)·rprobe - rremove)}.
+  // Zero (= omitted) uses 2.0.
+  optional float b_reuse = 5;
+
+  // Per-query "remove-worst" rate: fractional number of probes evicted as
+  // worst per query (alternating oldest/worst).  Zero (= omitted) uses 0.5.
+  optional float r_remove = 6;
+}

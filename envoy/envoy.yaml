@@ -41,6 +41,14 @@ static_resources:
                 dynamic_module_config:
                   name: prequal
                 lb_policy_name: prequal
+                lb_config:
+                  "@type": type.googleapis.com/prequal.lb.v1.PrequalLbConfig
+                  q_rif: 0.75
+                  probe_rate: 1.0
+                  pool_size: 16
+                  max_age_ms: 500
+                  b_reuse: 2.0
+                  r_remove: 0.5
       load_assignment:
         cluster_name: backend
         endpoints:

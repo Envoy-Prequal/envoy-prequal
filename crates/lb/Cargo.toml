@@ -16,3 +16,7 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 prequal-common = { path = "../common" }
+prost.workspace = true
+
+[build-dependencies]
+prost-build = "0.13"
