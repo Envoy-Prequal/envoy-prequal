@@ -269,7 +269,13 @@ mod tests {
   }
 
   fn pool(max_size: usize, b_reuse: f32, r_remove: f32) -> ProbePool {
-    ProbePool::new(max_size, Duration::from_millis(100), b_reuse, r_remove, 0.75)
+    ProbePool::new(
+      max_size,
+      Duration::from_millis(100),
+      b_reuse,
+      r_remove,
+      0.75,
+    )
   }
 
   #[test]
