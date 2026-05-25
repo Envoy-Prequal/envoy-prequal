@@ -7,3 +7,5 @@ datasources:
     url: http://prometheus:9090
     isDefault: true
     uid: prometheus
+    jsonData:
+      timeInterval: "1s"

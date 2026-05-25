@@ -1,6 +1,6 @@
 global:
-  scrape_interval: 5s
-  evaluation_interval: 5s
+  scrape_interval: 1s
+  evaluation_interval: 1s
 
 scrape_configs:
   # Ingress envoy admin stats (the LB).
@@ -20,7 +20,7 @@ scrape_configs:
       - names: ['service']
         type: A
         port: 9901
-        refresh_interval: 5s
+        refresh_interval: 1s
 
   # Per-container CPU/memory from cAdvisor. Metrics carry `name`, `image`, and
   # `container_label_*` labels. The CPU panels filter on `image="service-base:latest"`.
