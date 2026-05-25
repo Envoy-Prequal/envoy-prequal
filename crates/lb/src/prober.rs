@@ -32,6 +32,15 @@ pub struct ProberState {
   probe_rate_remainder: f64,
 }
 
+/// Shared resources passed to `send_probes`. All fields are `Arc`-wrapped and
+/// cheap to clone across the thread boundary.
+pub struct ProberContext {
+  pub probe_pool: Arc<Mutex<ProbePool>>,
+  pub envoy_lb_config: Arc<dyn EnvoyLbConfig>,
+  pub stats: Arc<LbStats>,
+  pub pending: PendingMetricsHandle,
+}
+
 impl ProberState {
   pub fn new() -> Self {
     ProberState {
@@ -53,16 +62,13 @@ struct ProbeResult {
   replica: Replica,
 }
 
-/// Uses a seperate thread to send probes to replicas
+/// Uses a separate thread to send probes to replicas
 pub fn send_probes(
   envoy_lb: &dyn EnvoyLoadBalancer,
   prober_state: &mut ProberState,
   probe_rate: f64,
   healthy_host_count: usize,
-  probe_pool: Arc<Mutex<ProbePool>>,
-  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
-  stats: Arc<LbStats>,
-  pending: PendingMetricsHandle,
+  ctx: &ProberContext,
 ) {
   let handle = PROBER_RUNTIME.handle();
 
@@ -91,8 +97,12 @@ pub fn send_probes(
 
   // Count probes actually dispatched (post-filter), not the raw probe_amount —
   // address lookup may have dropped entries.
-  let _ = envoy_lb_config.increment_counter(stats.probes_sent, replica_ips.len() as u64);
+  let _ = ctx
+    .envoy_lb_config
+    .increment_counter(ctx.stats.probes_sent, replica_ips.len() as u64);
 
+  let probe_pool = ctx.probe_pool.clone();
+  let pending = ctx.pending.clone();
   handle.spawn(async move {
     send_probes_and_update_pool(replica_ips, probe_pool, pending).await;
   });

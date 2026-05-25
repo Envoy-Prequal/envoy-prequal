@@ -29,16 +29,20 @@ fn new_lb_config(
   let max_age = Duration::from_millis(100); // How long a probe is considered fresh/valid
   let b_reuse: f32 = 2.0; // The reuse budget (how many times a probe can be used before eviction)
   let r_remove: f32 = 0.5; // The per-query algorithmic eviction pressure (remove worst/oldest probes)
+  let probe_rate: f64 = 2.0; // The rate at which to send probes (probes per query)
+  let q_rif: f32 = 0.6; // The RIF quantile threshold for Hot-Cold Latency
 
   let stats = LbStats::register(&*envoy_lb_config)?;
 
   Some(Box::new(PrequalLbConfig {
     envoy_lb_config,
     probe_pool: Arc::new(Mutex::new(probe_pool::ProbePool::new(
-      max_size, max_age, b_reuse, r_remove,
+      max_size, max_age, b_reuse, r_remove, q_rif,
     ))),
     stats,
     pending: Arc::new(Mutex::new(PendingMetrics::default())),
+    probe_rate,
+    q_rif,
   }))
 }
 
@@ -49,6 +53,8 @@ struct PrequalLbConfig {
   probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
   stats: Arc<LbStats>,
   pending: PendingMetricsHandle,
+  probe_rate: f64,
+  q_rif: f32,
 }
 
 impl LoadBalancerConfig for PrequalLbConfig {
@@ -59,6 +65,8 @@ impl LoadBalancerConfig for PrequalLbConfig {
       prober_state: ProberState::new(),
       stats: self.stats.clone(),
       pending: self.pending.clone(),
+      probe_rate: self.probe_rate,
+      q_rif: self.q_rif,
     })
   }
 }
@@ -69,82 +77,67 @@ struct PrequalLoadBalancer {
   prober_state: ProberState,
   stats: Arc<LbStats>,
   pending: PendingMetricsHandle,
+  probe_rate: f64,
+  q_rif: f32,
 }
 
-impl LoadBalancer for PrequalLoadBalancer {
-  fn choose_host(&mut self, envoy_lb: &dyn EnvoyLoadBalancer) -> Option<HostSelection> {
-    // TODO: load probe rate from config file
-    let probe_rate: f64 = 2.0; // The rate at which to send probes (probes per query)
-    let q_rif: f32 = 0.6; // The RIF quantile threshold for Hot-Cold Latency
-    let t0 = Instant::now();
-
-    let healthy_host_count = envoy_lb.get_healthy_hosts_count(0);
-    if healthy_host_count == 0 {
-      return None;
+impl PrequalLoadBalancer {
+  // Drain prober-side metric updates: Envoy's stat_name_pool (touched by
+  // every *_vec op) and ParentHistogramImpl::recordValue (needs worker TLS)
+  // both segfault when called from the prober's tokio threads. Everything
+  // emitted from the async path is staged in `pending` and replayed here on
+  // the Envoy worker thread.
+  fn drain_pending_metrics(&self) {
+    let Ok(mut p) = self.pending.lock() else {
+      return;
+    };
+    for (replica, count) in p.probes_ok.drain() {
+      let _ = self
+        .envoy_lb_config
+        .increment_counter_vec(self.stats.probes_ok, &[&replica], count);
     }
-
-    // Drain prober-side metric updates: Envoy's stat_name_pool (touched by
-    // every *_vec op) and ParentHistogramImpl::recordValue (needs worker TLS)
-    // both segfault when called from the prober's tokio threads. Everything
-    // emitted from the async path is staged in `pending` and replayed here on
-    // the Envoy worker thread.
-    if let Ok(mut p) = self.pending.lock() {
-      for (replica, count) in p.probes_ok.drain() {
-        let _ = self
-          .envoy_lb_config
-          .increment_counter_vec(self.stats.probes_ok, &[&replica], count);
-      }
-      for (replica, count) in p.probes_failed.drain() {
-        let _ = self
-          .envoy_lb_config
-          .increment_counter_vec(self.stats.probes_failed, &[&replica], count);
-      }
-      if p.probes_timeout > 0 {
-        let _ = self
-          .envoy_lb_config
-          .increment_counter(self.stats.probes_timeout, p.probes_timeout);
-        p.probes_timeout = 0;
-      }
-      if p.evict_oldest_from_push > 0 {
-        let _ = self
-          .envoy_lb_config
-          .increment_counter(self.stats.evict_oldest, p.evict_oldest_from_push);
-        p.evict_oldest_from_push = 0;
-      }
-      for v in p.probe_latency_us.drain(..) {
-        let _ = self
-          .envoy_lb_config
-          .record_histogram_value(self.stats.probe_latency_us, v);
-      }
+    for (replica, count) in p.probes_failed.drain() {
+      let _ = self
+        .envoy_lb_config
+        .increment_counter_vec(self.stats.probes_failed, &[&replica], count);
     }
+    if p.probes_timeout > 0 {
+      let _ = self
+        .envoy_lb_config
+        .increment_counter(self.stats.probes_timeout, p.probes_timeout);
+      p.probes_timeout = 0;
+    }
+    if p.evict_oldest_from_push > 0 {
+      let _ = self
+        .envoy_lb_config
+        .increment_counter(self.stats.evict_oldest, p.evict_oldest_from_push);
+      p.evict_oldest_from_push = 0;
+    }
+    for v in p.probe_latency_us.drain(..) {
+      let _ = self
+        .envoy_lb_config
+        .record_histogram_value(self.stats.probe_latency_us, v);
+    }
+  }
 
-    prober::send_probes(
-      envoy_lb,
-      &mut self.prober_state,
-      probe_rate,
-      healthy_host_count,
-      self.probe_pool.clone(),
-      self.envoy_lb_config.clone(),
-      self.stats.clone(),
-      self.pending.clone(),
-    );
-
-    let mut pool = self.probe_pool.lock().unwrap();
-    let pool_len = pool.len();
-
-    let selection = if pool_len >= 2 {
-      pool.select_replica(q_rif)
+  fn select_and_record(
+    &self,
+    pool: &mut probe_pool::ProbePool,
+    healthy_host_count: usize,
+  ) -> u32 {
+    let selection = if pool.len() >= 2 {
+      pool.select_replica(self.q_rif)
     } else {
       None
     };
 
-    let selected_index = match selection {
+    match selection {
       Some(idx) => {
         // Recompute HCL partition + RIF threshold inline so we can surface them
         // as gauges and attribute the pick to hot/cold. Pool is ≤16 entries, so
         // the double pass is noise.
         let entries: Vec<ProbeEntry> = pool.iter().cloned().collect();
-        let (hot, cold) = hcl::get_hot_cold(&entries, q_rif);
+        let (hot, cold) = hcl::get_hot_cold(&entries, self.q_rif);
         let _ = self
           .envoy_lb_config
           .set_gauge(self.stats.pool_hot_size, hot.len() as u64);
@@ -154,7 +147,7 @@ impl LoadBalancer for PrequalLoadBalancer {
 
         let mut rifs: Vec<u32> = entries.iter().map(|e| e.rif).collect();
         rifs.sort_unstable();
-        let boundary = ((rifs.len() - 1) as f32 * q_rif).floor() as usize;
+        let boundary = ((rifs.len() - 1) as f32 * self.q_rif).floor() as usize;
         let _ = self
           .envoy_lb_config
           .set_gauge(self.stats.rif_limit_current, rifs[boundary] as u64);
@@ -179,9 +172,15 @@ impl LoadBalancer for PrequalLoadBalancer {
           .increment_counter(self.stats.select_random_fallback, 1);
         rand::rng().random_range(0 .. healthy_host_count) as u32
       },
-    };
+    }
+  }
 
-    let report = pool.on_query(Instant::now(), Some(selected_index));
+  fn record_eviction_report(
+    &self,
+    report: &probe_pool::EvictReport,
+    pool_len: usize,
+    select_latency_us: u64,
+  ) {
     if report.oldest > 0 {
       let _ = self
         .envoy_lb_config
@@ -204,9 +203,46 @@ impl LoadBalancer for PrequalLoadBalancer {
     }
     let _ = self
       .envoy_lb_config
-      .set_gauge(self.stats.pool_size, pool.len() as u64);
-    let _ = self.envoy_lb_config.record_histogram_value(
-      self.stats.select_latency_us,
+      .set_gauge(self.stats.pool_size, pool_len as u64);
+    let _ = self
+      .envoy_lb_config
+      .record_histogram_value(self.stats.select_latency_us, select_latency_us);
+  }
+}
+
+impl LoadBalancer for PrequalLoadBalancer {
+  fn choose_host(&mut self, envoy_lb: &dyn EnvoyLoadBalancer) -> Option<HostSelection> {
+    let t0 = Instant::now();
+
+    let healthy_host_count = envoy_lb.get_healthy_hosts_count(0);
+    if healthy_host_count == 0 {
+      return None;
+    }
+
+    self.drain_pending_metrics();
+
+    prober::send_probes(
+      envoy_lb,
+      &mut self.prober_state,
+      self.probe_rate,
+      healthy_host_count,
+      &prober::ProberContext {
+        probe_pool: self.probe_pool.clone(),
+        envoy_lb_config: self.envoy_lb_config.clone(),
+        stats: self.stats.clone(),
+        pending: self.pending.clone(),
+      },
+    );
+
+    let mut pool = self.probe_pool.lock().unwrap();
+    let selected_index = self.select_and_record(&mut pool, healthy_host_count);
+    let report = pool.on_query(Instant::now(), Some(selected_index));
+    let pool_len = pool.len();
+    drop(pool);
+
+    self.record_eviction_report(
+      &report,
+      pool_len,
       t0.elapsed().as_micros().min(u64::MAX as u128) as u64,
     );
 
@@ -267,7 +303,7 @@ mod tests {
     cfg.expect_record_histogram_value().returning(|_, _| Ok(()));
 
     let stats = dummy_stats();
-    let mut pool = probe_pool::ProbePool::new(16, Duration::from_millis(100), 2.0, 0.0);
+    let mut pool = probe_pool::ProbePool::new(16, Duration::from_millis(100), 2.0, 0.0, 0.6);
     for e in seed {
       pool.push(e);
     }
@@ -278,6 +314,8 @@ mod tests {
       prober_state: ProberState::new(),
       stats: stats.clone(),
       pending: Arc::new(Mutex::new(PendingMetrics::default())),
+      probe_rate: 2.0,
+      q_rif: 0.6,
     };
     (lb, counters, stats)
   }

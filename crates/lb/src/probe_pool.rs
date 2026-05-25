@@ -63,11 +63,25 @@ pub struct ProbePool {
   b_reuse_acc: f32,
   r_remove: f32,
   r_remove_acc: f32,
+  q_rif: f32,
   next_eviction_rule: EvictionRule,
 }
 
+/// Converts a fractional rate into an integer by accumulating the fractional
+/// part across calls. Returns `floor(rate) + 1` when accumulated fraction overflows 1.0.
+fn dither(rate: f32, acc: &mut f32) -> u32 {
+  let floor = rate.floor();
+  *acc += rate - floor;
+  if *acc >= 1.0 {
+    *acc -= 1.0;
+    floor as u32 + 1
+  } else {
+    floor as u32
+  }
+}
+
 impl ProbePool {
-  pub fn new(max_size: usize, max_age: Duration, b_reuse: f32, r_remove: f32) -> Self {
+  pub fn new(max_size: usize, max_age: Duration, b_reuse: f32, r_remove: f32, q_rif: f32) -> Self {
     assert!(max_size >= 1, "max_size must be >= 1");
     assert!(r_remove >= 0.0, "r_remove must be >= 0");
     // Paper formula 1: reuselimit = max{1, (1+δ) / ((1-m/n)·rprobe - removeworst)}.
@@ -81,6 +95,7 @@ impl ProbePool {
       b_reuse_acc: 0.0,
       r_remove,
       r_remove_acc: 0.0,
+      q_rif,
       next_eviction_rule: EvictionRule::Oldest,
     }
   }
@@ -95,12 +110,12 @@ impl ProbePool {
   /// Returns the number of entries evicted by the size cap (0 or 1). Dedupe
   /// removals are *not* counted as evictions — they overwrite a stale probe
   /// for the same replica, which is bookkeeping, not capacity pressure.
+  fn find_replica_pos(&self, replica_idx: u32) -> Option<usize> {
+    self.entries.iter().position(|p| p.replica_idx == replica_idx)
+  }
+
   pub fn push(&mut self, mut e: ProbeEntry) -> u32 {
-    if let Some(pos) = self
-      .entries
-      .iter()
-      .position(|p| p.replica_idx == e.replica_idx)
-    {
+    if let Some(pos) = self.find_replica_pos(e.replica_idx) {
       if self.entries[pos].received_at >= e.received_at {
         return 0;
       }
@@ -128,10 +143,7 @@ impl ProbePool {
   ///
   /// Prequal eviction mechanism II.
   fn mark_used(&mut self, replica_idx: u32) -> Option<bool> {
-    let pos = self
-      .entries
-      .iter()
-      .position(|p| p.replica_idx == replica_idx)?;
+    let pos = self.find_replica_pos(replica_idx)?;
     let entry = &mut self.entries[pos];
     entry.uses += 1;
     entry.rif += 1;
@@ -179,31 +191,11 @@ impl ProbePool {
   }
 
   fn next_budget(&mut self) -> u32 {
-    let floor = self.b_reuse.floor();
-    let frac = self.b_reuse - floor;
-    self.b_reuse_acc += frac;
-
-    if self.b_reuse_acc >= 1.0 {
-      self.b_reuse_acc -= 1.0;
-      floor as u32 + 1
-    } else {
-      floor as u32
-    }
+    dither(self.b_reuse, &mut self.b_reuse_acc)
   }
 
-  /// Compute the next number of probes to evict.
-  /// Uses dithering for fractional rates
   fn next_remove_count(&mut self) -> u32 {
-    let floor = self.r_remove.floor();
-    let frac = self.r_remove - floor;
-    self.r_remove_acc += frac;
-
-    if self.r_remove_acc >= 1.0 {
-      self.r_remove_acc -= 1.0;
-      floor as u32 + 1
-    } else {
-      floor as u32
-    }
+    dither(self.r_remove, &mut self.r_remove_acc)
   }
 
   /// Evict probes that have been received too long ago.
@@ -255,7 +247,7 @@ impl ProbePool {
           oldest += 1;
         },
         EvictionRule::Worst => {
-          self.remove_worst_hcl(0.6); // Default q_rif for eviction
+          self.remove_worst_hcl(self.q_rif);
           worst += 1;
         },
       }
@@ -279,11 +271,7 @@ impl ProbePool {
     }
     let worst_replica_idx = crate::hcl::select_by_inverse_hcl(&self.entries, q_rif).replica_idx;
 
-    if let Some(pos) = self
-      .entries
-      .iter()
-      .position(|p| p.replica_idx == worst_replica_idx)
-    {
+    if let Some(pos) = self.find_replica_pos(worst_replica_idx) {
       self.entries.remove(pos);
     }
   }
@@ -298,7 +286,7 @@ mod tests {
   }
 
   fn pool(max_size: usize, b_reuse: f32, r_remove: f32) -> ProbePool {
-    ProbePool::new(max_size, Duration::from_millis(100), b_reuse, r_remove)
+    ProbePool::new(max_size, Duration::from_millis(100), b_reuse, r_remove, 0.6)
   }
 
   #[test]
