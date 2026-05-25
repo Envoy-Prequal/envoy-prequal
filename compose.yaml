@@ -65,7 +65,7 @@ services:
       - --rps
       - "250"
       - --duration
-      - "${NIGHTHAWK_DURATION:-9000}"
+      - "${NIGHTHAWK_DURATION:-90}"
       - --concurrency
       - "2"
       - --connections
