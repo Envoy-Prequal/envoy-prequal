@@ -1,0 +1,209 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {"type": "grafana", "uid": "-- Grafana --"},
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": true,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "description": "Probe pipeline health. Sent is the prober dispatch rate (post address-filter). Timeout splits out the network-dead failure mode; ok/failed are aggregates across all replicas (per-replica breakdowns live in panel 2).",
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "id": 1,
+      "options": {
+        "legend": {"calcs": ["last", "mean"], "displayMode": "table", "placement": "bottom"},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      },
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_probes_sent{job=\"envoy\"}[30s])", "legendFormat": "sent", "refId": "A"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "sum(rate(envoy_dynamicmodulescustom_prequal_lb_probes_ok{job=\"envoy\"}[30s]))", "legendFormat": "ok", "refId": "B"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "sum(rate(envoy_dynamicmodulescustom_prequal_lb_probes_failed{job=\"envoy\"}[30s]))", "legendFormat": "failed", "refId": "C"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_probes_timeout{job=\"envoy\"}[30s])", "legendFormat": "timeout", "refId": "D"}
+      ],
+      "title": "Probe outcomes (sent / ok / failed / timeout)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "description": "Per-replica probe failure rate. Outliers reveal a single bad backend (sidecar overloaded or dead) without contaminating cluster-wide signal.",
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "id": 2,
+      "options": {
+        "legend": {"calcs": ["last", "max"], "displayMode": "table", "placement": "bottom"},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      },
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "sum by(replica) (rate(envoy_dynamicmodulescustom_prequal_lb_probes_failed{job=\"envoy\"}[30s]))", "legendFormat": "{{replica}}", "refId": "A"}
+      ],
+      "title": "Per-replica probe failures",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "description": "Fraction of queries where Prequal actually ran HCL selection vs degenerated to uniform random (pool occupancy < 2). Should approach 1.0 under steady load. Drops indicate probe pipeline starvation — bench numbers are meaningless until this is near 1.",
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "id": 3,
+      "options": {
+        "legend": {"calcs": ["last", "mean"], "displayMode": "table", "placement": "bottom"},
+        "tooltip": {"mode": "single"}
+      },
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_select_hcl{job=\"envoy\"}[30s]) / clamp_min(rate(envoy_dynamicmodulescustom_prequal_lb_select_hcl{job=\"envoy\"}[30s]) + rate(envoy_dynamicmodulescustom_prequal_lb_select_random_fallback{job=\"envoy\"}[30s]), 1)", "legendFormat": "hcl ratio", "refId": "A"}
+      ],
+      "title": "Selection mode — HCL active ratio",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "description": "How HCL splits picks between hot and cold probes. High hot ratio → q_rif threshold too tight (no replicas cold), raise q_rif or probe_rate. Healthy mode dominates cold.",
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0, "custom": {"stacking": {"mode": "normal"}}}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "id": 4,
+      "options": {
+        "legend": {"calcs": ["last", "mean"], "displayMode": "table", "placement": "bottom"},
+        "tooltip": {"mode": "multi"}
+      },
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_select_chose_hot{job=\"envoy\"}[30s])", "legendFormat": "hot", "refId": "A"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_select_chose_cold{job=\"envoy\"}[30s])", "legendFormat": "cold", "refId": "B"}
+      ],
+      "title": "HCL pick split (hot vs cold)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "description": "Live pool occupancy after each query. Steady-state should sit near max_size=16; floor at 0 means chronic probe starvation. Compare with paper §4 reuse-limit formula.",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "max": 16}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+      "id": 5,
+      "options": {
+        "legend": {"calcs": ["last", "min", "max", "mean"], "displayMode": "table", "placement": "bottom"},
+        "tooltip": {"mode": "single"}
+      },
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "envoy_dynamicmodulescustom_prequal_lb_pool_size{job=\"envoy\"}", "legendFormat": "pool size", "refId": "A"}
+      ],
+      "title": "Probe pool occupancy",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "description": "Hot/cold partition sizes as q_rif sweeps. Paper §4.1: 'probability all 16 probes are hot ≈ 2^-16'. Reproduces paper Fig 6 partition evolution.",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "custom": {"stacking": {"mode": "normal"}}}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+      "id": 6,
+      "options": {
+        "legend": {"calcs": ["last", "mean"], "displayMode": "table", "placement": "bottom"},
+        "tooltip": {"mode": "multi"}
+      },
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "envoy_dynamicmodulescustom_prequal_lb_pool_hot_size{job=\"envoy\"}", "legendFormat": "hot", "refId": "A"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "envoy_dynamicmodulescustom_prequal_lb_pool_cold_size{job=\"envoy\"}", "legendFormat": "cold", "refId": "B"}
+      ],
+      "title": "Pool partition (hot vs cold)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "description": "Direct reproduction of paper Fig 6(b). Overlay client-computed RIF threshold (rif_limit_current) on server-reported per-replica RIF p50/p90/p99. Mismatch between threshold and server RIF tail = pool sample biased vs ground truth.",
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 24},
+      "id": 7,
+      "options": {
+        "legend": {"calcs": ["last", "max", "mean"], "displayMode": "table", "placement": "bottom"},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      },
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "envoy_dynamicmodulescustom_prequal_lb_rif_limit_current{job=\"envoy\"}", "legendFormat": "rif_limit (LB)", "refId": "A"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "quantile_over_time(0.5, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s])", "legendFormat": "server RIF p50 {{instance}}", "refId": "B"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "quantile_over_time(0.9, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s])", "legendFormat": "server RIF p90 {{instance}}", "refId": "C"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "quantile_over_time(0.99, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s])", "legendFormat": "server RIF p99 {{instance}}", "refId": "D"}
+      ],
+      "title": "RIF threshold (LB) vs server RIF quantiles — paper Fig 6(b)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "description": "Eviction kinds firing per second. oldest=FIFO size cap, worst=per-query inverse-HCL, expired=max_age, reuse_budget=b_reuse limit. Mix tunes b_reuse, r_remove, max_size, max_age.",
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0, "custom": {"stacking": {"mode": "normal"}}}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 34},
+      "id": 8,
+      "options": {
+        "legend": {"calcs": ["last", "mean"], "displayMode": "table", "placement": "bottom"},
+        "tooltip": {"mode": "multi"}
+      },
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_oldest{job=\"envoy\"}[30s])", "legendFormat": "oldest", "refId": "A"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_worst{job=\"envoy\"}[30s])", "legendFormat": "worst", "refId": "B"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_expired{job=\"envoy\"}[30s])", "legendFormat": "expired", "refId": "C"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_reuse_budget{job=\"envoy\"}[30s])", "legendFormat": "reuse_budget", "refId": "D"}
+      ],
+      "title": "Eviction breakdown",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "description": "Client-side probe RTT measured at the LB. Subtract responder's probe_handle_us to isolate network+HTTP/2 cost. Tail blow-up here contaminates HCL signal (probes stuck head-of-line look stale).",
+      "fieldConfig": {"defaults": {"unit": "µs", "min": 0}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 34},
+      "id": 9,
+      "options": {
+        "legend": {"calcs": ["last", "max"], "displayMode": "table", "placement": "bottom"},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      },
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "histogram_quantile(0.50, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_probe_latency_us_bucket{job=\"envoy\"}[30s])))", "legendFormat": "LB p50", "refId": "A"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "histogram_quantile(0.95, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_probe_latency_us_bucket{job=\"envoy\"}[30s])))", "legendFormat": "LB p95", "refId": "B"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "histogram_quantile(0.99, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_probe_latency_us_bucket{job=\"envoy\"}[30s])))", "legendFormat": "LB p99", "refId": "C"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "histogram_quantile(0.99, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_responder_probe_handle_us_bucket{job=\"service_sidecars\"}[30s])))", "legendFormat": "server p99 (handle)", "refId": "D"}
+      ],
+      "title": "Probe latency (client RTT vs server handle)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "description": "choose_host hot-path latency: pool lock + HCL scan + partition recomputation. If p99 climbs above ~50µs the LB itself becomes a bottleneck and CPU profiling (Issue 3) should be opened.",
+      "fieldConfig": {"defaults": {"unit": "µs", "min": 0}, "overrides": []},
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 42},
+      "id": 10,
+      "options": {
+        "legend": {"calcs": ["last", "max", "mean"], "displayMode": "table", "placement": "bottom"},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      },
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "histogram_quantile(0.50, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_select_latency_us_bucket{job=\"envoy\"}[30s])))", "legendFormat": "p50", "refId": "A"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "histogram_quantile(0.95, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_select_latency_us_bucket{job=\"envoy\"}[30s])))", "legendFormat": "p95", "refId": "B"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "histogram_quantile(0.99, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_select_latency_us_bucket{job=\"envoy\"}[30s])))", "legendFormat": "p99", "refId": "C"}
+      ],
+      "title": "Select latency (choose_host hot path)",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["prequal", "lb"],
+  "templating": {"list": []},
+  "time": {"from": "now-5m", "to": "now"},
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Prequal LB — Decision Quality",
+  "uid": "prequal-lb",
+  "version": 1,
+  "weekStart": ""
+}

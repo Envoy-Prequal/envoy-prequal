@@ -27,6 +27,17 @@ impl ProbeEntry {
   }
 }
 
+/// Tally of evictions performed during a single `ProbePool::on_query` call.
+/// Returned to the caller so observability counters can be incremented at the
+/// call site — keeps `ProbePool` itself free of Envoy SDK types.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct EvictReport {
+  pub oldest: u32,
+  pub worst: u32,
+  pub expired: u32,
+  pub reuse_budget: u32,
+}
+
 #[derive(Clone)]
 enum EvictionRule {
   Oldest,
@@ -80,14 +91,18 @@ impl ProbePool {
   /// replica. If at capacity after dedupe, evicts the oldest by `received_at`
   /// (FIFO).
   /// Prequal eviction mechanism I.
-  pub fn push(&mut self, mut e: ProbeEntry) {
+  ///
+  /// Returns the number of entries evicted by the size cap (0 or 1). Dedupe
+  /// removals are *not* counted as evictions — they overwrite a stale probe
+  /// for the same replica, which is bookkeeping, not capacity pressure.
+  pub fn push(&mut self, mut e: ProbeEntry) -> u32 {
     if let Some(pos) = self
       .entries
       .iter()
       .position(|p| p.replica_idx == e.replica_idx)
     {
       if self.entries[pos].received_at >= e.received_at {
-        return;
+        return 0;
       }
       self.entries.remove(pos);
     }
@@ -95,10 +110,13 @@ impl ProbePool {
     e.uses = 0;
     e.budget = self.next_budget();
 
+    let mut evicted = 0;
     if self.entries.len() >= self.max_size {
       self.remove_oldest();
+      evicted = 1;
     }
     self.entries.push(e);
+    evicted
   }
 
   /// Records that the caller selected `replica_idx` to serve a query. Bumps
@@ -129,12 +147,19 @@ impl ProbePool {
   /// self-send compensation), and applies the per-query "remove worst"
   /// pressure. Pass `picked = None` if the selector fell back to uniform
   /// random because pool occupancy was below the threshold.
-  pub fn on_query(&mut self, now: Instant, picked: Option<u32>) {
-    self.evict_expired(now);
-    if let Some(r) = picked {
-      let _ = self.mark_used(r);
+  pub fn on_query(&mut self, now: Instant, picked: Option<u32>) -> EvictReport {
+    let expired = self.evict_expired(now);
+    let reuse_budget = match picked.and_then(|r| self.mark_used(r)) {
+      Some(true) => 1,
+      _ => 0,
+    };
+    let (oldest, worst) = self.evict_per_query();
+    EvictReport {
+      oldest,
+      worst,
+      expired,
+      reuse_budget,
     }
-    self.evict_per_query();
   }
 
   /// Read-only iterator over the current probes. Used by the replica selector
@@ -182,11 +207,13 @@ impl ProbePool {
   }
 
   /// Evict probes that have been received too long ago.
-  /// Prequal eviction mehchanism III.
-  fn evict_expired(&mut self, now: Instant) {
+  /// Prequal eviction mehchanism III. Returns the number of probes dropped.
+  fn evict_expired(&mut self, now: Instant) -> u32 {
+    let before = self.entries.len();
     self
       .entries
       .retain(|p| now.duration_since(p.received_at) < self.max_age);
+    (before - self.entries.len()) as u32
   }
 
   /// Removes the entry with the smallest `received_at`. Used by both the FIFO
@@ -213,8 +240,10 @@ impl ProbePool {
     self.entries.retain(|p| p.replica_idx != replica_idx);
   }
 
-  fn evict_per_query(&mut self) {
+  fn evict_per_query(&mut self) -> (u32, u32) {
     let k = self.next_remove_count();
+    let mut oldest = 0;
+    let mut worst = 0;
     for _ in 0 .. k {
       if self.entries.is_empty() {
         break;
@@ -223,14 +252,17 @@ impl ProbePool {
       match self.next_eviction_rule {
         EvictionRule::Oldest => {
           self.remove_oldest();
+          oldest += 1;
         },
         EvictionRule::Worst => {
           self.remove_worst_hcl(0.6); // Default q_rif for eviction
+          worst += 1;
         },
       }
 
       self.next_eviction_rule = self.next_eviction_rule.flip();
     }
+    (oldest, worst)
   }
 
   pub fn select_replica(&self, q_rif: f32) -> Option<u32> {
@@ -347,12 +379,30 @@ mod tests {
     p.push(entry(2, 100, 1, t + Duration::from_millis(1))); // hot
     p.push(entry(3, 1, 50, t + Duration::from_millis(2)));
 
-    p.on_query(t + Duration::from_millis(10), None);
+    let r1 = p.on_query(t + Duration::from_millis(10), None);
     assert!(p.iter().all(|e| e.replica_idx != 1)); // oldest gone
+    assert_eq!(
+      r1,
+      EvictReport {
+        oldest: 1,
+        worst: 0,
+        expired: 0,
+        reuse_budget: 0
+      }
+    );
 
-    p.on_query(t + Duration::from_millis(20), None);
+    let r2 = p.on_query(t + Duration::from_millis(20), None);
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r, vec![3]); // hot replica 2 gone
+    assert_eq!(
+      r2,
+      EvictReport {
+        oldest: 0,
+        worst: 1,
+        expired: 0,
+        reuse_budget: 0
+      }
+    );
   }
 
   #[test]
@@ -363,8 +413,12 @@ mod tests {
     p.push(entry(2, 0, 50, t + Duration::from_millis(1)));
     p.push(entry(3, 0, 200, t + Duration::from_millis(2))); // max latency
 
-    p.on_query(t + Duration::from_millis(10), None); // oldest = 1
-    p.on_query(t + Duration::from_millis(20), None); // cold worst = 3
+    let r1 = p.on_query(t + Duration::from_millis(10), None); // oldest = 1
+    assert_eq!(r1.oldest, 1);
+    assert_eq!(r1.worst, 0);
+    let r2 = p.on_query(t + Duration::from_millis(20), None); // cold worst = 3
+    assert_eq!(r2.oldest, 0);
+    assert_eq!(r2.worst, 1);
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r, vec![2]);
   }
@@ -375,7 +429,8 @@ mod tests {
     let t = Instant::now();
     p.push(entry(1, 0, 0, t)); // 200ms old at on_query
     p.push(entry(2, 0, 0, t + Duration::from_millis(150))); // 50ms old
-    p.on_query(t + Duration::from_millis(200), None);
+    let report = p.on_query(t + Duration::from_millis(200), None);
+    assert_eq!(report.expired, 1);
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r, vec![2]);
   }
@@ -385,9 +440,36 @@ mod tests {
     let mut p = pool(4, 2.0, 0.0);
     let t = Instant::now();
     p.push(entry(1, 5, 10, t));
-    p.on_query(t + Duration::from_millis(1), Some(1));
+    let r1 = p.on_query(t + Duration::from_millis(1), Some(1));
     assert_eq!(p.iter().next().unwrap().rif, 6); // self-send compensation
-    p.on_query(t + Duration::from_millis(2), Some(1));
+    assert_eq!(r1.reuse_budget, 0);
+    let r2 = p.on_query(t + Duration::from_millis(2), Some(1));
     assert!(p.is_empty()); // budget=2 reached
+    assert_eq!(r2.reuse_budget, 1);
+  }
+
+  #[test]
+  fn push_reports_size_cap_eviction() {
+    let mut p = pool(2, 1.0, 0.0);
+    let t = Instant::now();
+    assert_eq!(p.push(entry(1, 0, 0, t)), 0);
+    assert_eq!(p.push(entry(2, 0, 0, t + Duration::from_millis(1))), 0);
+    assert_eq!(
+      p.push(entry(3, 0, 0, t + Duration::from_millis(2))),
+      1,
+      "size cap should report 1 eviction"
+    );
+  }
+
+  #[test]
+  fn push_dedupe_does_not_count_as_eviction() {
+    let mut p = pool(2, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(entry(1, 0, 0, t));
+    assert_eq!(
+      p.push(entry(1, 5, 0, t + Duration::from_millis(1))),
+      0,
+      "dedupe replacement is not an eviction"
+    );
   }
 }

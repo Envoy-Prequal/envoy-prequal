@@ -1,7 +1,8 @@
 #![allow(dead_code)]
 
+use crate::metrics::{LbStats, PendingMetricsHandle};
 use crate::probe_pool::{ProbeEntry, ProbePool};
-use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
+use envoy_proxy_dynamic_modules_rust_sdk::{EnvoyLbConfig, EnvoyLoadBalancer};
 use prequal_common::ProbePayload;
 use rand::rngs::ThreadRng;
 use rand::seq::index::sample;
@@ -59,6 +60,9 @@ pub fn send_probes(
   probe_rate: f64,
   healthy_host_count: usize,
   probe_pool: Arc<Mutex<ProbePool>>,
+  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
+  stats: Arc<LbStats>,
+  pending: PendingMetricsHandle,
 ) {
   let handle = PROBER_RUNTIME.handle();
 
@@ -85,8 +89,12 @@ pub fn send_probes(
     })
     .collect::<Vec<Replica>>();
 
+  // Count probes actually dispatched (post-filter), not the raw probe_amount —
+  // address lookup may have dropped entries.
+  let _ = envoy_lb_config.increment_counter(stats.probes_sent, replica_ips.len() as u64);
+
   handle.spawn(async move {
-    send_probes_and_update_pool(replica_ips, probe_pool).await;
+    send_probes_and_update_pool(replica_ips, probe_pool, pending).await;
   });
 }
 
@@ -104,40 +112,78 @@ fn pick_replicas_to_probe(probe_amount: usize, healthy_host_count: usize) -> Vec
 async fn send_probes_and_update_pool(
   replicas: Vec<Replica>,
   probe_pool: Arc<Mutex<ProbePool>>,
+  pending: PendingMetricsHandle,
 ) -> () {
-  let mut probes = JoinSet::<Result<ProbeResult, reqwest::Error>>::new();
+  // Carry `Replica` alongside the result so failures can be attributed to the
+  // backend whose probe failed (the reqwest::Error itself does not carry the
+  // address reliably across redirects/timeouts).
+  let mut probes =
+    JoinSet::<(Replica, Result<(ProbeResult, u64), reqwest::Error>)>::new();
 
   for replica in replicas {
-    probes.spawn(async move { send_probe(&replica).await });
+    probes.spawn(async move {
+      let result = send_probe(&replica).await;
+      (replica, result)
+    });
   }
 
-  while let Some(result) = probes.join_next().await {
-    if let Ok(Ok(probe_result)) = result {
-      let entry = ProbeEntry::new(
-        probe_result.replica.index as u32,
-        probe_result.rif as u32,
-        Duration::from_micros(probe_result.latency_us as u64),
-        Instant::now(),
-      );
+  while let Some(join_result) = probes.join_next().await {
+    let (replica, probe_outcome) = match join_result {
+      Ok(v) => v,
+      Err(_) => continue, // task panic — extremely rare; nothing to attribute
+    };
 
-      if let Ok(mut pool) = probe_pool.lock() {
-        pool.push(entry);
-      }
+    match probe_outcome {
+      Ok((probe_result, rtt_us)) => {
+        let entry = ProbeEntry::new(
+          probe_result.replica.index as u32,
+          probe_result.rif as u32,
+          Duration::from_micros(probe_result.latency_us as u64),
+          Instant::now(),
+        );
+
+        let evicted = if let Ok(mut pool) = probe_pool.lock() {
+          pool.push(entry)
+        } else {
+          0
+        };
+
+        if let Ok(mut p) = pending.lock() {
+          *p.probes_ok.entry(replica.address.clone()).or_insert(0) += 1;
+          p.probe_latency_us.push(rtt_us);
+          p.evict_oldest_from_push += evicted as u64;
+        }
+      },
+      Err(e) if e.is_timeout() => {
+        if let Ok(mut p) = pending.lock() {
+          p.probes_timeout += 1;
+        }
+      },
+      Err(_) => {
+        if let Ok(mut p) = pending.lock() {
+          *p.probes_failed.entry(replica.address.clone()).or_insert(0) += 1;
+        }
+      },
     }
   }
 }
 
-async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
+async fn send_probe(replica: &Replica) -> Result<(ProbeResult, u64), reqwest::Error> {
   let url = format!("http://{}/probe", replica.address);
+  let t0 = Instant::now();
   let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
+  let rtt_us = t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
 
   let payload: ProbePayload = response.json().await?;
 
-  Ok(ProbeResult {
-    rif: payload.rif as usize,
-    latency_us: payload.latency_us as f64,
-    replica: replica.clone(),
-  })
+  Ok((
+    ProbeResult {
+      rif: payload.rif as usize,
+      latency_us: payload.latency_us as f64,
+      replica: replica.clone(),
+    },
+    rtt_us,
+  ))
 }
 
 #[cfg(test)]
