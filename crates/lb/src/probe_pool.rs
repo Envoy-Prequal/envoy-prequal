@@ -1,7 +1,7 @@
 // Public API has no in-tree callers yet; the selector lands in a later issue.
 #![allow(dead_code)]
 
-use crate::hcl::select_by_hcl;
+use crate::hcl::{Partition, rif_threshold, select_by_hcl};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,17 +107,20 @@ impl ProbePool {
   /// (FIFO).
   /// Prequal eviction mechanism I.
   ///
-  /// Returns the number of entries evicted by the size cap (0 or 1). Dedupe
-  /// removals are *not* counted as evictions — they overwrite a stale probe
-  /// for the same replica, which is bookkeeping, not capacity pressure.
+  /// Returns `true` if a size-cap eviction occurred. Dedupe removals are *not*
+  /// counted as evictions — they overwrite a stale probe for the same replica,
+  /// which is bookkeeping, not capacity pressure.
   fn find_replica_pos(&self, replica_idx: u32) -> Option<usize> {
-    self.entries.iter().position(|p| p.replica_idx == replica_idx)
+    self
+      .entries
+      .iter()
+      .position(|p| p.replica_idx == replica_idx)
   }
 
-  pub fn push(&mut self, mut e: ProbeEntry) -> u32 {
+  pub fn push(&mut self, mut e: ProbeEntry) -> bool {
     if let Some(pos) = self.find_replica_pos(e.replica_idx) {
       if self.entries[pos].received_at >= e.received_at {
-        return 0;
+        return false;
       }
       self.entries.remove(pos);
     }
@@ -125,10 +128,10 @@ impl ProbePool {
     e.uses = 0;
     e.budget = self.next_budget();
 
-    let mut evicted = 0;
+    let mut evicted = false;
     if self.entries.len() >= self.max_size {
       self.remove_oldest();
-      evicted = 1;
+      evicted = true;
     }
     self.entries.push(e);
     evicted
@@ -247,7 +250,7 @@ impl ProbePool {
           oldest += 1;
         },
         EvictionRule::Worst => {
-          self.remove_worst_hcl(self.q_rif);
+          self.remove_worst_hcl();
           worst += 1;
         },
       }
@@ -257,19 +260,31 @@ impl ProbePool {
     (oldest, worst)
   }
 
-  pub fn select_replica(&self, q_rif: f32) -> Option<u32> {
+  /// Selects the next replica via HCL and reports which partition (hot/cold)
+  /// it came from. Returns `None` on an empty pool. Uses the configured
+  /// `q_rif` so callers do not need to thread the parameter through.
+  pub fn select_replica(&self) -> Option<(u32, Partition)> {
     if self.entries.is_empty() {
       None
     } else {
-      Some(select_by_hcl(&self.entries, q_rif).replica_idx)
+      let (entry, partition) = select_by_hcl(&self.entries, self.q_rif);
+      Some((entry.replica_idx, partition))
     }
   }
 
-  fn remove_worst_hcl(&mut self, q_rif: f32) {
+  /// Current RIF value at the `q_rif` boundary, or `None` on an empty pool.
+  /// Exposed for observability — avoids duplicating the quantile arithmetic
+  /// at the caller.
+  pub fn rif_threshold(&self) -> Option<u32> {
+    rif_threshold(&self.entries, self.q_rif)
+  }
+
+  fn remove_worst_hcl(&mut self) {
     if self.entries.is_empty() {
       return;
     }
-    let worst_replica_idx = crate::hcl::select_by_inverse_hcl(&self.entries, q_rif).replica_idx;
+    let worst_replica_idx =
+      crate::hcl::select_by_inverse_hcl(&self.entries, self.q_rif).replica_idx;
 
     if let Some(pos) = self.find_replica_pos(worst_replica_idx) {
       self.entries.remove(pos);
@@ -295,13 +310,13 @@ mod tests {
     let t = Instant::now();
     p.push(entry(1, 100, 20, t)); // hot
     p.push(entry(2, 50, 20, t)); // cold
-    assert_eq!(p.select_replica(0.5), Some(2)); // selects cold by lowest latency (tied here, but it's the only cold)
+    assert_eq!(p.select_replica(), Some((2, Partition::Cold)));
   }
 
   #[test]
   fn select_replica_empty_pool_returns_none() {
     let p = pool(4, 100.0, 0.0);
-    assert_eq!(p.select_replica(0.5), None);
+    assert_eq!(p.select_replica(), None);
   }
 
   #[test]
@@ -440,12 +455,11 @@ mod tests {
   fn push_reports_size_cap_eviction() {
     let mut p = pool(2, 1.0, 0.0);
     let t = Instant::now();
-    assert_eq!(p.push(entry(1, 0, 0, t)), 0);
-    assert_eq!(p.push(entry(2, 0, 0, t + Duration::from_millis(1))), 0);
-    assert_eq!(
+    assert!(!p.push(entry(1, 0, 0, t)));
+    assert!(!p.push(entry(2, 0, 0, t + Duration::from_millis(1))));
+    assert!(
       p.push(entry(3, 0, 0, t + Duration::from_millis(2))),
-      1,
-      "size cap should report 1 eviction"
+      "size cap should report an eviction"
     );
   }
 
@@ -454,10 +468,26 @@ mod tests {
     let mut p = pool(2, 1.0, 0.0);
     let t = Instant::now();
     p.push(entry(1, 0, 0, t));
-    assert_eq!(
-      p.push(entry(1, 5, 0, t + Duration::from_millis(1))),
-      0,
+    assert!(
+      !p.push(entry(1, 5, 0, t + Duration::from_millis(1))),
       "dedupe replacement is not an eviction"
     );
+  }
+
+  #[test]
+  fn rif_threshold_uses_configured_q_rif() {
+    let mut p = pool(4, 1.0, 0.0); // q_rif = 0.6 (from pool() helper)
+    let t = Instant::now();
+    p.push(entry(1, 10, 1, t));
+    p.push(entry(2, 20, 1, t));
+    p.push(entry(3, 30, 1, t));
+    // sorted rifs = [10, 20, 30]; boundary = floor(2 * 0.6) = 1 → 20.
+    assert_eq!(p.rif_threshold(), Some(20));
+  }
+
+  #[test]
+  fn rif_threshold_empty_pool_returns_none() {
+    let p = pool(4, 1.0, 0.0);
+    assert_eq!(p.rif_threshold(), None);
   }
 }

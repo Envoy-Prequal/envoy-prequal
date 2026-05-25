@@ -234,10 +234,7 @@ mod tests {
       .expect_increment_counter()
       .times(1)
       .returning(|_, _| Ok(()));
-    envoy
-      .expect_set_gauge()
-      .times(1)
-      .returning(|_, _| Ok(()));
+    envoy.expect_set_gauge().times(1).returning(|_, _| Ok(()));
 
     let status = filter.on_request_headers(&mut envoy, false);
     assert_eq!(

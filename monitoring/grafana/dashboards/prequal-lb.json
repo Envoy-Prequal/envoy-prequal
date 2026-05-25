@@ -177,7 +177,7 @@
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "description": "choose_host hot-path latency: pool lock + HCL scan + partition recomputation. If p99 climbs above ~50µs the LB itself becomes a bottleneck and CPU profiling (Issue 3) should be opened.",
+      "description": "End-to-end choose_host latency: pending-metrics drain, prober dispatch, pool lock, HCL selection, and per-query housekeeping. If p99 climbs above ~50µs the LB itself becomes a bottleneck and CPU profiling (Issue 3) should be opened.",
       "fieldConfig": {"defaults": {"unit": "µs", "min": 0}, "overrides": []},
       "gridPos": {"h": 8, "w": 24, "x": 0, "y": 42},
       "id": 10,
@@ -186,11 +186,11 @@
         "tooltip": {"mode": "multi", "sort": "desc"}
       },
       "targets": [
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "histogram_quantile(0.50, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_select_latency_us_bucket{job=\"envoy\"}[30s])))", "legendFormat": "p50", "refId": "A"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "histogram_quantile(0.95, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_select_latency_us_bucket{job=\"envoy\"}[30s])))", "legendFormat": "p95", "refId": "B"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "histogram_quantile(0.99, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_select_latency_us_bucket{job=\"envoy\"}[30s])))", "legendFormat": "p99", "refId": "C"}
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "histogram_quantile(0.50, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_choose_host_latency_us_bucket{job=\"envoy\"}[30s])))", "legendFormat": "p50", "refId": "A"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "histogram_quantile(0.95, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_choose_host_latency_us_bucket{job=\"envoy\"}[30s])))", "legendFormat": "p95", "refId": "B"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "histogram_quantile(0.99, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_choose_host_latency_us_bucket{job=\"envoy\"}[30s])))", "legendFormat": "p99", "refId": "C"}
       ],
-      "title": "Select latency (choose_host hot path)",
+      "title": "choose_host latency (end-to-end)",
       "type": "timeseries"
     }
   ],

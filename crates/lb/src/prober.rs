@@ -62,6 +62,14 @@ struct ProbeResult {
   replica: Replica,
 }
 
+/// What `send_probe` produces on success: the decoded payload from the
+/// responder, plus the round-trip time the prober actually observed (used as
+/// the `probe_latency_us` histogram value).
+struct ProbeOutcome {
+  result: ProbeResult,
+  rtt_us: u64,
+}
+
 /// Uses a separate thread to send probes to replicas
 pub fn send_probes(
   envoy_lb: &dyn EnvoyLoadBalancer,
@@ -99,7 +107,7 @@ pub fn send_probes(
   // address lookup may have dropped entries.
   let _ = ctx
     .envoy_lb_config
-    .increment_counter(ctx.stats.probes_sent, replica_ips.len() as u64);
+    .increment_counter(ctx.stats.probe.sent, replica_ips.len() as u64);
 
   let probe_pool = ctx.probe_pool.clone();
   let pending = ctx.pending.clone();
@@ -127,8 +135,7 @@ async fn send_probes_and_update_pool(
   // Carry `Replica` alongside the result so failures can be attributed to the
   // backend whose probe failed (the reqwest::Error itself does not carry the
   // address reliably across redirects/timeouts).
-  let mut probes =
-    JoinSet::<(Replica, Result<(ProbeResult, u64), reqwest::Error>)>::new();
+  let mut probes = JoinSet::<(Replica, Result<ProbeOutcome, reqwest::Error>)>::new();
 
   for replica in replicas {
     probes.spawn(async move {
@@ -144,24 +151,25 @@ async fn send_probes_and_update_pool(
     };
 
     match probe_outcome {
-      Ok((probe_result, rtt_us)) => {
+      Ok(outcome) => {
         let entry = ProbeEntry::new(
-          probe_result.replica.index as u32,
-          probe_result.rif as u32,
-          Duration::from_micros(probe_result.latency_us as u64),
+          outcome.result.replica.index as u32,
+          outcome.result.rif as u32,
+          Duration::from_micros(outcome.result.latency_us as u64),
           Instant::now(),
         );
 
-        let evicted = if let Ok(mut pool) = probe_pool.lock() {
-          pool.push(entry)
-        } else {
-          0
+        let evicted = match probe_pool.lock() {
+          Ok(mut pool) => pool.push(entry),
+          Err(_) => false,
         };
 
         if let Ok(mut p) = pending.lock() {
           *p.probes_ok.entry(replica.address.clone()).or_insert(0) += 1;
-          p.probe_latency_us.push(rtt_us);
-          p.evict_oldest_from_push += evicted as u64;
+          p.probe_latency_us.push(outcome.rtt_us);
+          if evicted {
+            p.evict_oldest_from_push += 1;
+          }
         }
       },
       Err(e) if e.is_timeout() => {
@@ -179,7 +187,7 @@ async fn send_probes_and_update_pool(
   }
 }
 
-async fn send_probe(replica: &Replica) -> Result<(ProbeResult, u64), reqwest::Error> {
+async fn send_probe(replica: &Replica) -> Result<ProbeOutcome, reqwest::Error> {
   let url = format!("http://{}/probe", replica.address);
   let t0 = Instant::now();
   let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
@@ -187,14 +195,14 @@ async fn send_probe(replica: &Replica) -> Result<(ProbeResult, u64), reqwest::Er
 
   let payload: ProbePayload = response.json().await?;
 
-  Ok((
-    ProbeResult {
+  Ok(ProbeOutcome {
+    result: ProbeResult {
       rif: payload.rif as usize,
       latency_us: payload.latency_us as f64,
       replica: replica.clone(),
     },
     rtt_us,
-  ))
+  })
 }
 
 #[cfg(test)]
