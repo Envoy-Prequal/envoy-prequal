@@ -120,7 +120,7 @@
     },
     {
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "description": "Direct reproduction of paper Fig 6(b). Overlay client-computed RIF threshold (rif_limit_current) on server-reported per-replica RIF p50/p90/p99. Mismatch between threshold and server RIF tail = pool sample biased vs ground truth.",
+      "description": "Overlay client-computed RIF threshold (rif_limit_current) on server-reported RIF quantiles (avg p50/p90, max p99 across replicas). Server gauge updated on every probe and data request. Mismatch between rif_limit and p99 = LB threshold miscalibrated vs actual tail load.",
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
       "gridPos": {"h": 10, "w": 24, "x": 0, "y": 24},
       "id": 7,
@@ -130,11 +130,11 @@
       },
       "targets": [
         {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "envoy_dynamicmodulescustom_prequal_lb_rif_limit_current{job=\"envoy\"}", "legendFormat": "rif_limit (LB)", "refId": "A"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "quantile_over_time(0.5, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s])", "legendFormat": "server RIF p50 {{instance}}", "refId": "B"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "quantile_over_time(0.9, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s])", "legendFormat": "server RIF p90 {{instance}}", "refId": "C"},
-        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "quantile_over_time(0.99, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s])", "legendFormat": "server RIF p99 {{instance}}", "refId": "D"}
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "avg(quantile_over_time(0.5, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s]))", "legendFormat": "server RIF p50 (avg)", "refId": "B"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "avg(quantile_over_time(0.9, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s]))", "legendFormat": "server RIF p90 (avg)", "refId": "C"},
+        {"datasource": {"type": "prometheus", "uid": "prometheus"}, "expr": "max(quantile_over_time(0.99, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s]))", "legendFormat": "server RIF p99 (max)", "refId": "D"}
       ],
-      "title": "RIF threshold (LB) vs server RIF quantiles — paper Fig 6(b)",
+      "title": "RIF threshold (LB) vs server RIF quantiles",
       "type": "timeseries"
     },
     {

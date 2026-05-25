@@ -11,6 +11,7 @@ use crate::probe_pool::ProbeEntry;
 use crate::prober::ProberState;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use rand::RngExt;
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -67,6 +68,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
       pending: self.pending.clone(),
       probe_rate: self.probe_rate,
       q_rif: self.q_rif,
+      seen_replicas: HashSet::new(),
     })
   }
 }
@@ -79,6 +81,7 @@ struct PrequalLoadBalancer {
   pending: PendingMetricsHandle,
   probe_rate: f64,
   q_rif: f32,
+  seen_replicas: HashSet<String>,
 }
 
 impl PrequalLoadBalancer {
@@ -87,19 +90,26 @@ impl PrequalLoadBalancer {
   // both segfault when called from the prober's tokio threads. Everything
   // emitted from the async path is staged in `pending` and replayed here on
   // the Envoy worker thread.
-  fn drain_pending_metrics(&self) {
+  fn drain_pending_metrics(&mut self) {
     let Ok(mut p) = self.pending.lock() else {
       return;
     };
+    let mut newly_seen: Vec<String> = Vec::new();
     for (replica, count) in p.probes_ok.drain() {
       let _ = self
         .envoy_lb_config
         .increment_counter_vec(self.stats.probes_ok, &[&replica], count);
+      if self.seen_replicas.insert(replica.clone()) {
+        newly_seen.push(replica);
+      }
     }
     for (replica, count) in p.probes_failed.drain() {
       let _ = self
         .envoy_lb_config
         .increment_counter_vec(self.stats.probes_failed, &[&replica], count);
+      if self.seen_replicas.insert(replica.clone()) {
+        newly_seen.push(replica);
+      }
     }
     if p.probes_timeout > 0 {
       let _ = self
@@ -117,6 +127,15 @@ impl PrequalLoadBalancer {
       let _ = self
         .envoy_lb_config
         .record_histogram_value(self.stats.probe_latency_us, v);
+    }
+    drop(p);
+    for replica in newly_seen {
+      let _ = self
+        .envoy_lb_config
+        .increment_counter_vec(self.stats.probes_ok, &[&replica], 0);
+      let _ = self
+        .envoy_lb_config
+        .increment_counter_vec(self.stats.probes_failed, &[&replica], 0);
     }
   }
 
@@ -167,6 +186,15 @@ impl PrequalLoadBalancer {
         idx
       },
       None => {
+        let _ = self
+          .envoy_lb_config
+          .set_gauge(self.stats.pool_hot_size, 0);
+        let _ = self
+          .envoy_lb_config
+          .set_gauge(self.stats.pool_cold_size, 0);
+        let _ = self
+          .envoy_lb_config
+          .set_gauge(self.stats.rif_limit_current, 0);
         let _ = self
           .envoy_lb_config
           .increment_counter(self.stats.select_random_fallback, 1);
@@ -316,6 +344,7 @@ mod tests {
       pending: Arc::new(Mutex::new(PendingMetrics::default())),
       probe_rate: 2.0,
       q_rif: 0.6,
+      seen_replicas: HashSet::new(),
     };
     (lb, counters, stats)
   }

@@ -167,6 +167,7 @@ async fn send_probes_and_update_pool(
       Err(e) if e.is_timeout() => {
         if let Ok(mut p) = pending.lock() {
           p.probes_timeout += 1;
+          *p.probes_failed.entry(replica.address.clone()).or_insert(0) += 1;
         }
       },
       Err(_) => {
