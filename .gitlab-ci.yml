@@ -43,7 +43,7 @@ clippy_check:
   extends: .rust_cache
   script:
     - apt-get update
-    - apt-get -y install clang protobuf-compiler
+    - apt-get -y install clang
     - rustup component add clippy
     - cargo clippy --all-targets --all-features
 
@@ -95,7 +95,7 @@ cargo_test:
   extends: .rust_cache
   script:
     - apt-get update
-    - apt-get -y install clang protobuf-compiler
+    - apt-get -y install clang
     - cargo test --workspace
 
 run_bench:

@@ -13,14 +13,13 @@ resources:
               dynamic_module_config:
                 name: prequal
               lb_policy_name: prequal
-              lb_config:
-                "@type": type.googleapis.com/prequal.lb.v1.PrequalLbConfig
-                q_rif: 0.75
-                probe_rate: 1.0
-                pool_size: 16
-                max_age_ms: 500
-                b_reuse: 2.0
-                r_remove: 0.5
+              # PrequalLbConfig is loaded by the LB module from a JSON file
+              # (envoy/prequal.json mounted at /etc/envoy/prequal.json) rather
+              # than from lb_policy_config here. The Any wrappers Envoy can
+              # pass through (Struct, StringValue, BytesValue) don't preserve
+              # the typed proto schema, and custom @types are silently
+              # stripped — so out-of-band file delivery is simpler and
+              # doesn't require a config-server or a custom Envoy build.
     load_assignment:
       cluster_name: backend
       endpoints:

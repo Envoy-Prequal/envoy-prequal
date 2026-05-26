@@ -22,7 +22,10 @@ fn new_lb_config(
   _config: &[u8],
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
 ) -> Option<Box<dyn LoadBalancerConfig>> {
-  let lb_config = config::parse(_config);
+  // Envoy's lb_policy_config Any with a custom @type is silently stripped
+  // (no registered descriptor), so _config is always empty in practice. The
+  // LB reads its config from an out-of-band file instead.
+  let lb_config = config::load();
   Some(Box::new(PrequalLbConfig {
     envoy_lb_config,
     probe_pool: Arc::new(Mutex::new(probe_pool::ProbePool::new(

@@ -13,10 +13,6 @@ envoy-proxy-dynamic-modules-rust-sdk.workspace = true
 tokio.workspace = true
 rand.workspace = true
 reqwest.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 prequal-common = { path = "../common" }
-prost.workspace = true
-
-[build-dependencies]
-prost-build = "0.13"

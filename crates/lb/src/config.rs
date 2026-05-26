@@ -1,4 +1,12 @@
-include!(concat!(env!("OUT_DIR"), "/prequal.lb.v1.rs"));
+//! Static PrequalLbConfig loaded once at LB init from a JSON file.
+//!
+//! Path comes from PREQUAL_CONFIG_PATH env var, defaulting to
+//! /etc/envoy/prequal.json. Missing file or parse errors fall back to the
+//! paper-recommended defaults (with an stderr line so the operator notices).
+
+use serde::Deserialize;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 const DEFAULT_Q_RIF: f32 = 0.75;
 const DEFAULT_PROBE_RATE: f32 = 1.0;
@@ -7,36 +15,93 @@ const DEFAULT_MAX_AGE_MS: u32 = 500;
 const DEFAULT_B_REUSE: f32 = 2.0;
 const DEFAULT_R_REMOVE: f32 = 0.5;
 
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PrequalLbConfig {
+  pub q_rif: Option<f32>,
+  pub probe_rate: Option<f32>,
+  pub pool_size: Option<u32>,
+  pub max_age_ms: Option<u32>,
+  pub b_reuse: Option<f32>,
+  pub r_remove: Option<f32>,
+}
+
 impl PrequalLbConfig {
-  pub fn effective_q_rif(&self) -> f32 {
-    self.q_rif.unwrap_or(DEFAULT_Q_RIF)
-  }
+  pub fn effective_q_rif(&self) -> f32 { self.q_rif.unwrap_or(DEFAULT_Q_RIF) }
+  pub fn effective_probe_rate(&self) -> f64 { self.probe_rate.unwrap_or(DEFAULT_PROBE_RATE) as f64 }
+  pub fn effective_pool_size(&self) -> usize { self.pool_size.unwrap_or(DEFAULT_POOL_SIZE) as usize }
+  pub fn effective_max_age_ms(&self) -> u64 { self.max_age_ms.unwrap_or(DEFAULT_MAX_AGE_MS) as u64 }
+  pub fn effective_b_reuse(&self) -> f32 { self.b_reuse.unwrap_or(DEFAULT_B_REUSE) }
+  pub fn effective_r_remove(&self) -> f32 { self.r_remove.unwrap_or(DEFAULT_R_REMOVE) }
+}
 
-  pub fn effective_probe_rate(&self) -> f64 {
-    self.probe_rate.unwrap_or(DEFAULT_PROBE_RATE) as f64
-  }
+pub fn load() -> PrequalLbConfig {
+  let path: PathBuf = std::env::var_os("PREQUAL_CONFIG_PATH")
+    .map(PathBuf::from)
+    .unwrap_or_else(|| PathBuf::from("/etc/envoy/prequal.json"));
+  load_from(&path)
+}
 
-  pub fn effective_pool_size(&self) -> usize {
-    self.pool_size.unwrap_or(DEFAULT_POOL_SIZE) as usize
-  }
-
-  pub fn effective_max_age_ms(&self) -> u64 {
-    self.max_age_ms.unwrap_or(DEFAULT_MAX_AGE_MS) as u64
-  }
-
-  pub fn effective_b_reuse(&self) -> f32 {
-    self.b_reuse.unwrap_or(DEFAULT_B_REUSE)
-  }
-
-  pub fn effective_r_remove(&self) -> f32 {
-    self.r_remove.unwrap_or(DEFAULT_R_REMOVE)
+fn load_from(path: &Path) -> PrequalLbConfig {
+  let bytes = match fs::read(path) {
+    Ok(b) => b,
+    Err(e) => {
+      eprintln!("prequal-lb: cannot read {} ({e}); using defaults", path.display());
+      return PrequalLbConfig::default();
+    },
+  };
+  match serde_json::from_slice(&bytes) {
+    Ok(cfg) => cfg,
+    Err(e) => {
+      eprintln!("prequal-lb: failed to parse {} ({e}); using defaults", path.display());
+      PrequalLbConfig::default()
+    },
   }
 }
 
-pub fn parse(bytes: &[u8]) -> PrequalLbConfig {
-  use prost::Message;
-  if bytes.is_empty() {
-    return PrequalLbConfig::default();
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::io::Write;
+
+  fn write_tmp(name: &str, content: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("prequal-{}-{}.json", std::process::id(), name));
+    let mut f = fs::File::create(&path).unwrap();
+    f.write_all(content.as_bytes()).unwrap();
+    path
   }
-  PrequalLbConfig::decode(bytes).unwrap_or_default()
+
+  #[test]
+  fn missing_file_uses_defaults() {
+    let c = load_from(Path::new("/nonexistent/path"));
+    assert_eq!(c.effective_q_rif(), 0.75);
+    assert_eq!(c.effective_pool_size(), 16);
+  }
+
+  #[test]
+  fn valid_json_overrides_defaults() {
+    let p = write_tmp("valid", r#"{"q_rif":0.9,"pool_size":32}"#);
+    let c = load_from(&p);
+    assert!((c.effective_q_rif() - 0.9).abs() < 1e-6);
+    assert_eq!(c.effective_pool_size(), 32);
+    assert_eq!(c.effective_max_age_ms(), 500); // default
+    let _ = fs::remove_file(&p);
+  }
+
+  #[test]
+  fn garbage_json_falls_back_to_defaults() {
+    let p = write_tmp("garbage", "not json at all");
+    let c = load_from(&p);
+    assert_eq!(c.effective_pool_size(), 16);
+    let _ = fs::remove_file(&p);
+  }
+
+  #[test]
+  fn unknown_field_is_rejected() {
+    let p = write_tmp("unknown", r#"{"q_rif":0.9,"unknown_field":true}"#);
+    let c = load_from(&p);
+    // deny_unknown_fields → parse fails → defaults
+    assert_eq!(c.effective_q_rif(), 0.75);
+    let _ = fs::remove_file(&p);
+  }
 }

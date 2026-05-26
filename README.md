@@ -17,7 +17,6 @@ LB prober → sidecar:8080/probe  (HTTP/2 h2c)
 - **`envoy`** — ingress LB on `:10000`, uses `libprequal.so` for host selection
 - **`*_sidecar`** — per-backend Envoy sidecar running `libprequal_responder.so`; intercepts data traffic on `:3000`, serves probe signal on `:8080`
 - **service replicas** — Node/TypeScript app with parametrized hash / random-array / IO workload, internal port `:3001`
-- **`config-server`** — HTTP service on `:8080` for reading and updating `PrequalLbConfig` at runtime; writes to `envoy/cds.yaml`, which Envoy hot-reloads automatically
 - **Prometheus** — scrapes Envoy admin stats every 5 s (`localhost:9090`)
 - **Grafana** — pre-provisioned dashboard (`localhost:3000`, `admin`/`admin`)
 
@@ -27,7 +26,7 @@ LB prober → sidecar:8080/probe  (HTTP/2 h2c)
 |------|------|
 | `:10000` | Envoy ingress (external traffic entry) |
 | `:9901` | Envoy admin / stats |
-| `:8080` | config-server — `GET/PATCH /config` (host); sidecar probe listener — `GET /probe` (internal) |
+| `:8080` | Sidecar probe listener (HTTP/2 h2c, `GET /probe`) |
 | `:3000` | Sidecar data listener → service; also Grafana UI |
 | `:3001` | service, internal only |
 
@@ -84,18 +83,9 @@ docker compose --profile "*" down -v                                # stop and r
 Grafana dashboard: `http://localhost:3000` (`admin` / `admin`).  
 Envoy admin / stats: `http://localhost:9901`.
 
-### Runtime config
+### LB config
 
-The `PrequalLbConfig` parameters can be read and updated while the stack is running:
-
-```bash
-curl http://localhost:8080/config                                   # read current config
-curl -X PATCH http://localhost:8080/config \
-  -H 'Content-Type: application/json' \
-  -d '{"q_rif": 0.8, "pool_size": 32}'                            # update fields
-```
-
-All six fields are optional in a PATCH — omitted fields are left unchanged. Envoy picks up the new config automatically; no restart needed.
+`PrequalLbConfig` is loaded once at LB init from `envoy/prequal.json` (mounted into the envoy container at `/etc/envoy/prequal.json`). Override the path via `PREQUAL_CONFIG_PATH`. To change a value, edit the JSON file and restart the envoy container. All fields are optional; omitted fields use the paper-recommended defaults below. Unknown fields cause the file to be rejected (defaults are used).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|

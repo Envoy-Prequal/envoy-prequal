@@ -40,16 +40,8 @@ services:
     volumes:
       - ${ENVOY_CONFIG_PATH:-./envoy/envoy.yaml}:/etc/envoy/envoy.yaml:ro
       - ./envoy/cds.yaml:/etc/envoy/cds.yaml:ro
+      - ./envoy/prequal.json:/etc/envoy/prequal.json:ro
       - ./target/release/libprequal.so:/envoy/extensions/libprequal.so:ro
-
-  config-server:
-    build:
-      context: ./config-server
-    profiles: ["bench", "grafana"]
-    ports:
-      - "8080:8080"
-    volumes:
-      - ./envoy/cds.yaml:/etc/envoy/cds.yaml
 
   # ── build ──────────────────────────────────────────────────────────────────
 
