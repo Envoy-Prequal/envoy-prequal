@@ -52,11 +52,12 @@ pub struct ProbePool {
   b_reuse_acc: f32,
   r_remove: f32,
   r_remove_acc: f32,
+  q_rif: f32,
   next_eviction_rule: EvictionRule,
 }
 
 impl ProbePool {
-  pub fn new(max_size: usize, max_age: Duration, b_reuse: f32, r_remove: f32) -> Self {
+  pub fn new(max_size: usize, max_age: Duration, b_reuse: f32, r_remove: f32, q_rif: f32) -> Self {
     assert!(max_size >= 1, "max_size must be >= 1");
     assert!(r_remove >= 0.0, "r_remove must be >= 0");
     // Paper formula 1: reuselimit = max{1, (1+δ) / ((1-m/n)·rprobe - removeworst)}.
@@ -70,6 +71,7 @@ impl ProbePool {
       b_reuse_acc: 0.0,
       r_remove,
       r_remove_acc: 0.0,
+      q_rif,
       next_eviction_rule: EvictionRule::Oldest,
     }
   }
@@ -225,7 +227,7 @@ impl ProbePool {
           self.remove_oldest();
         },
         EvictionRule::Worst => {
-          self.remove_worst_hcl(0.6); // Default q_rif for eviction
+          self.remove_worst_hcl();
         },
       }
 
@@ -233,19 +235,20 @@ impl ProbePool {
     }
   }
 
-  pub fn select_replica(&self, q_rif: f32) -> Option<u32> {
+  pub fn select_replica(&self) -> Option<u32> {
     if self.entries.is_empty() {
       None
     } else {
-      Some(select_by_hcl(&self.entries, q_rif).replica_idx)
+      Some(select_by_hcl(&self.entries, self.q_rif).replica_idx)
     }
   }
 
-  fn remove_worst_hcl(&mut self, q_rif: f32) {
+  fn remove_worst_hcl(&mut self) {
     if self.entries.is_empty() {
       return;
     }
-    let worst_replica_idx = crate::hcl::select_by_inverse_hcl(&self.entries, q_rif).replica_idx;
+    let worst_replica_idx =
+      crate::hcl::select_by_inverse_hcl(&self.entries, self.q_rif).replica_idx;
 
     if let Some(pos) = self
       .entries
@@ -266,7 +269,13 @@ mod tests {
   }
 
   fn pool(max_size: usize, b_reuse: f32, r_remove: f32) -> ProbePool {
-    ProbePool::new(max_size, Duration::from_millis(100), b_reuse, r_remove)
+    ProbePool::new(
+      max_size,
+      Duration::from_millis(100),
+      b_reuse,
+      r_remove,
+      0.75,
+    )
   }
 
   #[test]
@@ -275,13 +284,13 @@ mod tests {
     let t = Instant::now();
     p.push(entry(1, 100, 20, t)); // hot
     p.push(entry(2, 50, 20, t)); // cold
-    assert_eq!(p.select_replica(0.5), Some(2)); // selects cold by lowest latency (tied here, but it's the only cold)
+    assert_eq!(p.select_replica(), Some(2)); // selects cold by lowest latency (tied here, but it's the only cold)
   }
 
   #[test]
   fn select_replica_empty_pool_returns_none() {
     let p = pool(4, 100.0, 0.0);
-    assert_eq!(p.select_replica(0.5), None);
+    assert_eq!(p.select_replica(), None);
   }
 
   #[test]

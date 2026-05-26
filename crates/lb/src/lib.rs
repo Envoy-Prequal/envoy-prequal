@@ -1,10 +1,12 @@
 // allow dead code for now because of prober state, but it's not actually fully wired up yet
 #![allow(unpredictable_function_pointer_comparisons, dead_code)]
 
+mod config;
 mod hcl;
 mod probe_pool;
 mod prober;
 
+use crate::config::PrequalLbConfig as LbConfig;
 use crate::prober::ProberState;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use rand::RngExt;
@@ -20,18 +22,20 @@ fn new_lb_config(
   _config: &[u8],
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
 ) -> Option<Box<dyn LoadBalancerConfig>> {
-  // TODO: load settings from config file
-
-  let max_size: usize = 16; // The maximum number of entries to keep in the pool
-  let max_age = Duration::from_millis(100); // How long a probe is considered fresh/valid
-  let b_reuse: f32 = 2.0; // The reuse budget (how many times a probe can be used before eviction)
-  let r_remove: f32 = 0.5; // The per-query algorithmic eviction pressure (remove worst/oldest probes)
-
+  // Envoy's lb_policy_config Any with a custom @type is silently stripped
+  // (no registered descriptor), so _config is always empty in practice. The
+  // LB reads its config from an out-of-band file instead.
+  let lb_config = config::load();
   Some(Box::new(PrequalLbConfig {
     envoy_lb_config,
     probe_pool: Arc::new(Mutex::new(probe_pool::ProbePool::new(
-      max_size, max_age, b_reuse, r_remove,
+      lb_config.effective_pool_size(),
+      Duration::from_millis(lb_config.effective_max_age_ms()),
+      lb_config.effective_b_reuse(),
+      lb_config.effective_r_remove(),
+      lb_config.effective_q_rif(),
     ))),
+    lb_config,
   }))
 }
 
@@ -40,6 +44,7 @@ declare_load_balancer_init_functions!(program_init, new_lb_config);
 struct PrequalLbConfig {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
+  lb_config: LbConfig,
 }
 
 impl LoadBalancerConfig for PrequalLbConfig {
@@ -48,6 +53,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
       envoy_lb_config: self.envoy_lb_config.clone(),
       probe_pool: self.probe_pool.clone(),
       prober_state: ProberState::new(),
+      probe_rate: self.lb_config.effective_probe_rate(),
     })
   }
 }
@@ -56,14 +62,11 @@ struct PrequalLoadBalancer {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
   prober_state: ProberState,
+  probe_rate: f64,
 }
 
 impl LoadBalancer for PrequalLoadBalancer {
   fn choose_host(&mut self, envoy_lb: &dyn EnvoyLoadBalancer) -> Option<HostSelection> {
-    // TODO: load probe rate from config file
-    let probe_rate: f64 = 2.0; // The rate at which to send probes (probes per query)
-    let q_rif: f32 = 0.6; // The RIF quantile threshold for Hot-Cold Latency
-
     let healthy_host_count = envoy_lb.get_healthy_hosts_count(0);
     if healthy_host_count == 0 {
       return None;
@@ -72,7 +75,7 @@ impl LoadBalancer for PrequalLoadBalancer {
     prober::send_probes(
       envoy_lb,
       &mut self.prober_state,
-      probe_rate,
+      self.probe_rate,
       healthy_host_count,
       self.probe_pool.clone(),
     );
@@ -81,7 +84,7 @@ impl LoadBalancer for PrequalLoadBalancer {
 
     let selected_index = if pool.len() >= 2 {
       pool
-        .select_replica(q_rif)
+        .select_replica()
         .unwrap_or_else(|| rand::rng().random_range(0 .. healthy_host_count) as u32)
     } else {
       rand::rng().random_range(0 .. healthy_host_count) as u32

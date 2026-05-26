@@ -26,8 +26,8 @@ LB prober → sidecar:8080/probe  (HTTP/2 h2c)
 |------|------|
 | `:10000` | Envoy ingress (external traffic entry) |
 | `:9901` | Envoy admin / stats |
-| `:3000` | Sidecar data listener → service; also Grafana UI |
 | `:8080` | Sidecar probe listener (HTTP/2 h2c, `GET /probe`) |
+| `:3000` | Sidecar data listener → service; also Grafana UI |
 | `:3001` | service, internal only |
 
 ### Probe wire format
@@ -82,6 +82,19 @@ docker compose --profile "*" down -v                                # stop and r
 
 Grafana dashboard: `http://localhost:3000` (`admin` / `admin`).  
 Envoy admin / stats: `http://localhost:9901`.
+
+### LB config
+
+`PrequalLbConfig` is loaded once at LB init from `envoy/prequal.json` (mounted into the envoy container at `/etc/envoy/prequal.json`). Override the path via `PREQUAL_CONFIG_PATH`. To change a value, edit the JSON file and restart the envoy container. All fields are optional; omitted fields use the paper-recommended defaults below. Unknown fields cause the file to be rejected (defaults are used).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `q_rif` | float | `0.75` | RIF quantile for hot/cold classification |
+| `probe_rate` | float | `1.0` | Probe requests per incoming request |
+| `pool_size` | integer | `16` | Max probe responses retained in pool |
+| `max_age_ms` | integer | `500` | Max age of a pool entry in milliseconds |
+| `b_reuse` | float | `2.0` | Per-probe reuse budget |
+| `r_remove` | float | `0.5` | Per-query eviction rate |
 
 ## Benchmark
 
