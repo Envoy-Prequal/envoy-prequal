@@ -52,7 +52,7 @@ struct State {
 impl State {
   fn new() -> Self {
     let ring = Ring::new();
-    for _ in 0..INITIAL_BUCKETS {
+    for _ in 0 .. INITIAL_BUCKETS {
       ring.push(RwLock::new(VecDeque::new()));
     }
     Self {
@@ -199,7 +199,7 @@ fn compute_probe(ring: &Ring, rif: u32, now: Instant) -> ProbePayload {
   let rif_hi = rif.saturating_add(1).min(MAX_RIF);
 
   let mut bucket_samples: SmallVec<[u32; 32]> = SmallVec::new();
-  for i in rif_lo..=rif_hi {
+  for i in rif_lo ..= rif_hi {
     if let Some(bucket) = ring.get(i as usize) {
       let guard = bucket.read();
       for sample in guard.iter() {
@@ -355,7 +355,7 @@ mod tests {
   fn record_sample_caps_bucket_capacity() {
     let r = Ring::new();
     let now = Instant::now();
-    for i in 0..(BUCKET_CAPACITY as u32 + 1) {
+    for i in 0 .. (BUCKET_CAPACITY as u32 + 1) {
       record_sample(&r, 1, i, now);
     }
 
@@ -410,14 +410,14 @@ mod tests {
     let barrier = Arc::new(Barrier::new(threads));
     let r = Arc::new(Ring::new());
 
-    let handles: Vec<_> = (0..threads)
+    let handles: Vec<_> = (0 .. threads)
       .map(|_| {
         let r = Arc::clone(&r);
         let barrier = Arc::clone(&barrier);
         thread::spawn(move || {
           let mut seed = 0x9E3779B97F4A7C15_u64 ^ thread_seed();
           barrier.wait();
-          for i in 0u32..iters {
+          for i in 0u32 .. iters {
             let rif = rand_rif(&mut seed, 0, STRESS_RIF_SPAN * 4);
             record_sample(&r, rif, i.wrapping_mul(7), Instant::now());
             if (lcg_next(&mut seed) & 0x3f) == 0 {
@@ -447,7 +447,7 @@ mod tests {
     let r = Arc::new(Ring::new());
     // Seed enough fresh samples so readers hit the primary path immediately.
     let now = Instant::now();
-    for rif in 0u32..25 {
+    for rif in 0u32 .. 25 {
       for lat in [10u32, 20, 30] {
         record_sample(&r, rif, lat, now);
       }
@@ -461,13 +461,13 @@ mod tests {
     let mut handles = Vec::new();
 
     // Writer threads cover a shared RIF band with randomized access.
-    for _ in 0..writers {
+    for _ in 0 .. writers {
       let r = Arc::clone(&r);
       let barrier = Arc::clone(&barrier);
       handles.push(thread::spawn(move || {
         let mut seed = 0xD1B54A32D192ED03_u64 ^ thread_seed();
         barrier.wait();
-        for i in 0u32..iters {
+        for i in 0u32 .. iters {
           let rif = rand_rif(&mut seed, 0, STRESS_RIF_SPAN);
           record_sample(&r, rif, i, Instant::now());
           if (lcg_next(&mut seed) & 0x1f) == 0 {
@@ -478,13 +478,13 @@ mod tests {
     }
 
     // Reader threads probe across the same range with random RIFs.
-    for _ in 0..readers {
+    for _ in 0 .. readers {
       let r = Arc::clone(&r);
       let barrier = Arc::clone(&barrier);
       handles.push(thread::spawn(move || {
         let mut seed = 0x94D049BB133111EB_u64 ^ thread_seed();
         barrier.wait();
-        for _ in 0u32..iters {
+        for _ in 0u32 .. iters {
           let rif = rand_rif(&mut seed, 0, STRESS_RIF_SPAN);
           let p = compute_probe(&r, rif, Instant::now());
           assert_eq!(p.rif, rif.min(MAX_RIF));
@@ -515,12 +515,12 @@ mod tests {
     let base: u32 = 2_000;
     let step: u32 = 1_000;
     let span: u32 = 5;
-    let handles: Vec<_> = (0u32..STRESS_GROW_THREADS as u32)
+    let handles: Vec<_> = (0u32 .. STRESS_GROW_THREADS as u32)
       .map(|t| {
         let r = Arc::clone(&r);
         thread::spawn(move || {
           let rif_base = base + t * step;
-          for lat in 0u32..STRESS_GROW_ITERS {
+          for lat in 0u32 .. STRESS_GROW_ITERS {
             let rif = rif_base + (lat % span);
             record_sample(&r, rif, lat, Instant::now());
           }
