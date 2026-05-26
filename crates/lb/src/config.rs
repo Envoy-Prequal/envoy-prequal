@@ -27,12 +27,24 @@ pub struct PrequalLbConfig {
 }
 
 impl PrequalLbConfig {
-  pub fn effective_q_rif(&self) -> f32 { self.q_rif.unwrap_or(DEFAULT_Q_RIF) }
-  pub fn effective_probe_rate(&self) -> f64 { self.probe_rate.unwrap_or(DEFAULT_PROBE_RATE) as f64 }
-  pub fn effective_pool_size(&self) -> usize { self.pool_size.unwrap_or(DEFAULT_POOL_SIZE) as usize }
-  pub fn effective_max_age_ms(&self) -> u64 { self.max_age_ms.unwrap_or(DEFAULT_MAX_AGE_MS) as u64 }
-  pub fn effective_b_reuse(&self) -> f32 { self.b_reuse.unwrap_or(DEFAULT_B_REUSE) }
-  pub fn effective_r_remove(&self) -> f32 { self.r_remove.unwrap_or(DEFAULT_R_REMOVE) }
+  pub fn effective_q_rif(&self) -> f32 {
+    self.q_rif.unwrap_or(DEFAULT_Q_RIF)
+  }
+  pub fn effective_probe_rate(&self) -> f64 {
+    self.probe_rate.unwrap_or(DEFAULT_PROBE_RATE) as f64
+  }
+  pub fn effective_pool_size(&self) -> usize {
+    self.pool_size.unwrap_or(DEFAULT_POOL_SIZE) as usize
+  }
+  pub fn effective_max_age_ms(&self) -> u64 {
+    self.max_age_ms.unwrap_or(DEFAULT_MAX_AGE_MS) as u64
+  }
+  pub fn effective_b_reuse(&self) -> f32 {
+    self.b_reuse.unwrap_or(DEFAULT_B_REUSE)
+  }
+  pub fn effective_r_remove(&self) -> f32 {
+    self.r_remove.unwrap_or(DEFAULT_R_REMOVE)
+  }
 }
 
 pub fn load() -> PrequalLbConfig {
@@ -46,14 +58,20 @@ fn load_from(path: &Path) -> PrequalLbConfig {
   let bytes = match fs::read(path) {
     Ok(b) => b,
     Err(e) => {
-      eprintln!("prequal-lb: cannot read {} ({e}); using defaults", path.display());
+      eprintln!(
+        "prequal-lb: cannot read {} ({e}); using defaults",
+        path.display()
+      );
       return PrequalLbConfig::default();
     },
   };
   match serde_json::from_slice(&bytes) {
     Ok(cfg) => cfg,
     Err(e) => {
-      eprintln!("prequal-lb: failed to parse {} ({e}); using defaults", path.display());
+      eprintln!(
+        "prequal-lb: failed to parse {} ({e}); using defaults",
+        path.display()
+      );
       PrequalLbConfig::default()
     },
   }
