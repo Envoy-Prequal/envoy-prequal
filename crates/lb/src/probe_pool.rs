@@ -371,7 +371,7 @@ mod tests {
     let t = Instant::now();
     p.push(entry(1, 0, 0, t)); // 200ms old at on_query
     p.push(entry(2, 0, 0, t + Duration::from_millis(150))); // 50ms old
-    p.evict_per_query();
+    p.evict_expired(t + Duration::from_millis(200));
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r, vec![2]);
   }
