@@ -272,7 +272,8 @@ mod tests {
     let t = Instant::now();
     p.push(entry(1, 100, 20, t)); // hot
     p.push(entry(2, 50, 20, t)); // cold
-    assert_eq!(p.select_replica(t), Some(2)); // selects cold by lowest latency (tied here, but it's the only cold)
+    assert_eq!(p.select_replica(t), Some(2)); // selects cold by lowest latency (tied here, but it's
+    // the only cold)
   }
 
   #[test]

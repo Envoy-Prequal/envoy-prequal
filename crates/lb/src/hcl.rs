@@ -11,7 +11,10 @@ pub fn get_hot_cold(pool: &[ProbeEntry], q_rif: f32) -> (Vec<&ProbeEntry>, Vec<&
   sorted_pool.sort_unstable_by_key(|a| a.rif);
 
   let boundary_index = (sorted_pool.len() - 1) as f32 * q_rif;
-  (sorted_pool.split_off(boundary_index.floor() as usize), sorted_pool)
+  (
+    sorted_pool.split_off(boundary_index.floor() as usize),
+    sorted_pool,
+  )
 }
 
 pub fn select_by_hcl(pool: &[ProbeEntry], q_rif: f32) -> &ProbeEntry {
@@ -27,10 +30,7 @@ pub fn select_by_hcl(pool: &[ProbeEntry], q_rif: f32) -> &ProbeEntry {
     hot_pool.first().unwrap()
   } else {
     // "otherwise, the cold probe with the lowest latency is chosen.
-    cold_pool
-      .iter()
-      .min_by_key(|a| a.latency)
-      .unwrap()
+    cold_pool.iter().min_by_key(|a| a.latency).unwrap()
   }
 }
 
@@ -47,10 +47,7 @@ pub fn select_by_inverse_hcl(pool: &[ProbeEntry], q_rif: f32) -> &ProbeEntry {
     hot_pool.last().unwrap()
   } else {
     // If no hot probes, we evict the worst cold probe (highest latency)
-    cold_pool
-      .iter()
-      .max_by_key(|a| a.latency)
-      .unwrap()
+    cold_pool.iter().max_by_key(|a| a.latency).unwrap()
   }
 }
 
