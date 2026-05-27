@@ -1,8 +1,7 @@
 // Public API has no in-tree callers yet; the selector lands in a later issue.
 #![allow(dead_code)]
 
-use crate::hcl::select_by_hcl;
-use crate::hcl::select_by_inverse_hcl;
+use crate::hcl::{select_by_hcl, select_by_inverse_hcl};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,7 +187,7 @@ impl ProbePool {
 
   fn evict_per_query(&mut self) {
     let k = self.next_remove_count();
-    for _ in 0..std::cmp::min(k, self.entries.len() as u32) {
+    for _ in 0 .. std::cmp::min(k, self.entries.len() as u32) {
       let current_rule = self.next_eviction_rule.clone(); // Tmp for borrow checker
       self.next_eviction_rule = current_rule.apply_and_next(self);
     }
