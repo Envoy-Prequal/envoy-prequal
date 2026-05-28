@@ -1,7 +1,7 @@
 // Public API has no in-tree callers yet; the selector lands in a later issue.
 #![allow(dead_code)]
 
-use crate::hcl::{select_by_hcl, select_by_inverse_hcl};
+use crate::hcl::select_by_hcl;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,7 +107,6 @@ impl ProbePool {
       self.remove_oldest();
     }
     self.entries.push(e);
-
   }
 
   /// Records that the caller selected `replica_idx` to serve a query. Bumps
@@ -118,20 +117,21 @@ impl ProbePool {
   /// exists in the pool.
   ///
   /// Prequal eviction mechanism II.
-  fn mark_used(&mut self, replica_idx: u32) {
-    if let Some(pos) = self
+  fn mark_used(&mut self, replica_idx: u32) -> Option<bool> {
+    let pos = self
       .entries
       .iter()
-      .position(|p| p.replica_idx == replica_idx)
-    {
-      let entry = &mut self.entries[pos];
-      entry.uses += 1;
-      entry.rif += 1;
+      .position(|p| p.replica_idx == replica_idx)?;
 
-      if entry.uses >= entry.budget {
-        self.entries.swap_remove(pos);
-      }
+    let entry = &mut self.entries[pos];
+    entry.uses += 1;
+    entry.rif += 1;
+
+    let evicted = entry.uses >= entry.budget;
+    if evicted {
+      self.entries.remove(pos);
     }
+    Some(evicted)
   }
 
   /// Per-query housekeeping. Evicts expired probes, records the self-send
@@ -145,7 +145,7 @@ impl ProbePool {
       self.evict_per_query();
       return None;
     }
-    
+
     let selected_replica_idx = select_by_hcl(&self.entries, self.q_rif).replica_idx;
     self.evict_expired(now);
     self.mark_used(selected_replica_idx);
@@ -226,7 +226,7 @@ impl ProbePool {
       .min_by_key(|(_, p)| p.received_at)
       .map(|(i, _)| i)
     {
-      self.entries.swap_remove(pos);
+      self.entries.remove(pos);
     }
   }
 
@@ -234,13 +234,7 @@ impl ProbePool {
   /// from the cluster so the selector cannot pick a replica that no longer
   /// exists.
   pub fn remove_replica(&mut self, replica_idx: u32) {
-    if let Some(pos) = self
-      .entries
-      .iter()
-      .position(|p| p.replica_idx == replica_idx)
-    {
-      self.entries.swap_remove(pos);
-    }
+    self.entries.retain(|p| p.replica_idx != replica_idx);
   }
 
   fn remove_worst_hcl(&mut self) {
@@ -248,14 +242,15 @@ impl ProbePool {
       return;
     }
 
-    let worst_replica_idx = select_by_inverse_hcl(&self.entries, self.q_rif).replica_idx;
+    let worst_replica_idx =
+      crate::hcl::select_by_inverse_hcl(&self.entries, self.q_rif).replica_idx;
 
     if let Some(pos) = self
       .entries
       .iter()
       .position(|p| p.replica_idx == worst_replica_idx)
     {
-      self.entries.swap_remove(pos);
+      self.entries.remove(pos);
     }
   }
 }
@@ -284,8 +279,9 @@ mod tests {
     let t = Instant::now();
     p.push(entry(1, 100, 20, t)); // hot
     p.push(entry(2, 50, 20, t)); // cold
-    assert_eq!(p.select_replica(t), Some(2)); // selects cold by lowest latency (tied here, but it's
-    // the only cold)
+
+    // selects cold by lowest latency (tied here, but it's the only cold)
+    assert_eq!(p.select_replica(t), Some(2));
   }
 
   #[test]
