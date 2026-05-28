@@ -34,16 +34,10 @@ enum EvictionRule {
 }
 
 impl EvictionRule {
-  fn apply_and_next(&self, pool: &mut ProbePool) -> Self {
+  fn flip(&self) -> Self {
     match self {
-      Self::Oldest => {
-        pool.remove_oldest();
-        Self::Worst
-      },
-      Self::Worst => {
-        pool.remove_worst_hcl();
-        Self::Oldest
-      },
+      Self::Oldest => Self::Worst,
+      Self::Worst => Self::Oldest,
     }
   }
 }
@@ -197,14 +191,6 @@ impl ProbePool {
     }
   }
 
-  fn evict_per_query(&mut self) {
-    let k = self.next_remove_count();
-    for _ in 0 .. std::cmp::min(k, self.entries.len() as u32) {
-      let current_rule = self.next_eviction_rule.clone(); // Tmp for borrow checker
-      self.next_eviction_rule = current_rule.apply_and_next(self);
-    }
-  }
-
   /// Evict probes that have been received too long ago.
   /// Prequal eviction mehchanism III.
   fn evict_expired(&mut self, now: Instant) {
@@ -236,6 +222,27 @@ impl ProbePool {
   pub fn remove_replica(&mut self, replica_idx: u32) {
     self.entries.retain(|p| p.replica_idx != replica_idx);
   }
+
+  fn evict_per_query(&mut self) {
+    let k = self.next_remove_count();
+    for _ in 0 .. k {
+      if self.entries.is_empty() {
+        break;
+      }
+
+      match self.next_eviction_rule {
+        EvictionRule::Oldest => {
+          self.remove_oldest();
+        },
+        EvictionRule::Worst => {
+          self.remove_worst_hcl();
+        },
+      }
+
+      self.next_eviction_rule = self.next_eviction_rule.flip();
+    }
+  }
+
 
   fn remove_worst_hcl(&mut self) {
     if self.entries.is_empty() {
