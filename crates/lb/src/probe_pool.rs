@@ -94,21 +94,20 @@ impl ProbePool {
       .iter()
       .position(|p| p.replica_idx == e.replica_idx)
     {
-      if self.entries[pos].received_at < e.received_at {
-        e.uses = 0;
-        e.budget = self.next_budget();
-        self.entries[pos] = e;
+      if self.entries[pos].received_at >= e.received_at {
+        return;
       }
-      return;
-    }
-
-    if self.entries.len() >= self.max_size {
-      self.remove_oldest();
+      self.entries.remove(pos);
     }
 
     e.uses = 0;
     e.budget = self.next_budget();
+
+    if self.entries.len() >= self.max_size {
+      self.remove_oldest();
+    }
     self.entries.push(e);
+
   }
 
   /// Records that the caller selected `replica_idx` to serve a query. Bumps
@@ -170,19 +169,31 @@ impl ProbePool {
   }
 
   fn next_budget(&mut self) -> u32 {
-    let budget = self.b_reuse + self.b_reuse_acc;
-    let floor = budget.floor();
-    self.b_reuse_acc = budget - floor;
-    floor as u32
+    let floor = self.b_reuse.floor();
+    let frac = self.b_reuse - floor;
+    self.b_reuse_acc += frac;
+
+    if self.b_reuse_acc >= 1.0 {
+      self.b_reuse_acc -= 1.0;
+      floor as u32 + 1
+    } else {
+      floor as u32
+    }
   }
 
   /// Compute the next number of probes to evict.
   /// Uses dithering for fractional rates
   fn next_remove_count(&mut self) -> u32 {
-    let count = self.r_remove + self.r_remove_acc;
-    let floor = count.floor();
-    self.r_remove_acc = count - floor;
-    floor as u32
+    let floor = self.r_remove.floor();
+    let frac = self.r_remove - floor;
+    self.r_remove_acc += frac;
+
+    if self.r_remove_acc >= 1.0 {
+      self.r_remove_acc -= 1.0;
+      floor as u32 + 1
+    } else {
+      floor as u32
+    }
   }
 
   fn evict_per_query(&mut self) {
