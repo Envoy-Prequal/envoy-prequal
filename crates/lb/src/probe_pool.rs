@@ -140,13 +140,14 @@ impl ProbePool {
   /// pressure. Pass `picked = None` if the selector fell back to uniform
   /// random because pool occupancy was below the threshold.
   pub fn select_replica(&mut self, now: Instant) -> Option<u32> {
-    self.evict_expired(now);
-
     if self.entries.is_empty() {
+      self.evict_expired(now);
+      self.evict_per_query();
       return None;
     }
-
+    
     let selected_replica_idx = select_by_hcl(&self.entries, self.q_rif).replica_idx;
+    self.evict_expired(now);
     self.mark_used(selected_replica_idx);
     self.evict_per_query();
     Some(selected_replica_idx)
