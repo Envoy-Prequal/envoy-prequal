@@ -1,10 +1,12 @@
 #![allow(unpredictable_function_pointer_comparisons)]
 
+mod config;
 mod hcl;
 mod metrics;
 mod probe_pool;
 mod prober;
 
+use crate::config::PrequalLbConfig as LbConfig;
 use crate::hcl::Partition;
 use crate::metrics::{LbStats, PendingMetrics, PendingMetricsHandle};
 use crate::prober::ProberState;
@@ -23,25 +25,24 @@ fn new_lb_config(
   _config: &[u8],
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
 ) -> Option<Box<dyn LoadBalancerConfig>> {
-  // TODO: load settings from config file
-
-  let max_size: usize = 16; // The maximum number of entries to keep in the pool
-  let max_age = Duration::from_millis(100); // How long a probe is considered fresh/valid
-  let b_reuse: f32 = 2.0; // The reuse budget (how many times a probe can be used before eviction)
-  let r_remove: f32 = 0.5; // The per-query algorithmic eviction pressure (remove worst/oldest probes)
-  let probe_rate: f64 = 2.0; // The rate at which to send probes (probes per query)
-  let q_rif: f32 = 0.6; // The RIF quantile threshold for Hot-Cold Latency
-
+  // Envoy's lb_policy_config Any with a custom @type is silently stripped
+  // (no registered descriptor), so _config is always empty in practice. The
+  // LB reads its config from an out-of-band file instead.
+  let lb_config = config::load();
   let stats = LbStats::register(&*envoy_lb_config)?;
 
   Some(Box::new(PrequalLbConfig {
     envoy_lb_config,
     probe_pool: Arc::new(Mutex::new(probe_pool::ProbePool::new(
-      max_size, max_age, b_reuse, r_remove, q_rif,
+      lb_config.effective_pool_size(),
+      Duration::from_millis(lb_config.effective_max_age_ms()),
+      lb_config.effective_b_reuse(),
+      lb_config.effective_r_remove(),
+      lb_config.effective_q_rif(),
     ))),
     stats,
     pending: Arc::new(Mutex::new(PendingMetrics::default())),
-    probe_rate,
+    lb_config,
   }))
 }
 
@@ -50,9 +51,9 @@ declare_load_balancer_init_functions!(program_init, new_lb_config);
 struct PrequalLbConfig {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
+  lb_config: LbConfig,
   stats: Arc<LbStats>,
   pending: PendingMetricsHandle,
-  probe_rate: f64,
 }
 
 impl LoadBalancerConfig for PrequalLbConfig {
@@ -63,7 +64,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
       prober_state: ProberState::new(),
       stats: self.stats.clone(),
       pending: self.pending.clone(),
-      probe_rate: self.probe_rate,
+      probe_rate: self.lb_config.effective_probe_rate(),
       seen_replicas: HashSet::new(),
     })
   }

@@ -1,0 +1,31 @@
+resources:
+  - "@type": type.googleapis.com/envoy.config.cluster.v3.Cluster
+    name: backend
+    connect_timeout: 1s
+    type: STRICT_DNS
+    dns_lookup_family: V4_ONLY
+    load_balancing_policy:
+      policies:
+        - typed_extension_config:
+            name: envoy.load_balancing_policies.dynamic_modules
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.dynamic_modules.v3.DynamicModulesLoadBalancerConfig
+              dynamic_module_config:
+                name: prequal
+              lb_policy_name: prequal
+              # PrequalLbConfig is loaded by the LB module from a JSON file
+              # (envoy/prequal.json mounted at /etc/envoy/prequal.json) rather
+              # than from lb_policy_config here. The Any wrappers Envoy can
+              # pass through (Struct, StringValue, BytesValue) don't preserve
+              # the typed proto schema, and custom @types are silently
+              # stripped — so out-of-band file delivery is simpler and
+              # doesn't require a config-server or a custom Envoy build.
+    load_assignment:
+      cluster_name: backend
+      endpoints:
+        - lb_endpoints:
+            - endpoint:
+                address:
+                  socket_address:
+                    address: service
+                    port_value: 3000
