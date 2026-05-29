@@ -1,7 +1,7 @@
 // Public API has no in-tree callers yet; the selector lands in a later issue.
 #![allow(dead_code)]
 
-use crate::hcl::select_by_hcl;
+use crate::hcl::{select_by_hcl, select_by_inverse_hcl};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,10 +34,16 @@ enum EvictionRule {
 }
 
 impl EvictionRule {
-  fn flip(&self) -> Self {
+  fn apply_and_next(&self, pool: &mut ProbePool) -> Self {
     match self {
-      Self::Oldest => Self::Worst,
-      Self::Worst => Self::Oldest,
+      Self::Oldest => {
+        pool.remove_oldest();
+        Self::Worst
+      },
+      Self::Worst => {
+        pool.remove_worst_hcl();
+        Self::Oldest
+      },
     }
   }
 }
@@ -88,18 +94,20 @@ impl ProbePool {
       .iter()
       .position(|p| p.replica_idx == e.replica_idx)
     {
-      if self.entries[pos].received_at >= e.received_at {
-        return;
+      if self.entries[pos].received_at < e.received_at {
+        e.uses = 0;
+        e.budget = self.next_budget();
+        self.entries[pos] = e;
       }
-      self.entries.remove(pos);
+      return;
     }
-
-    e.uses = 0;
-    e.budget = self.next_budget();
 
     if self.entries.len() >= self.max_size {
       self.remove_oldest();
     }
+
+    e.uses = 0;
+    e.budget = self.next_budget();
     self.entries.push(e);
   }
 
@@ -111,21 +119,20 @@ impl ProbePool {
   /// exists in the pool.
   ///
   /// Prequal eviction mechanism II.
-  fn mark_used(&mut self, replica_idx: u32) -> Option<bool> {
-    let pos = self
+  fn mark_used(&mut self, replica_idx: u32) {
+    if let Some(pos) = self
       .entries
       .iter()
-      .position(|p| p.replica_idx == replica_idx)?;
+      .position(|p| p.replica_idx == replica_idx)
+    {
+      let entry = &mut self.entries[pos];
+      entry.uses += 1;
+      entry.rif += 1;
 
-    let entry = &mut self.entries[pos];
-    entry.uses += 1;
-    entry.rif += 1;
-
-    let evicted = entry.uses >= entry.budget;
-    if evicted {
-      self.entries.remove(pos);
+      if entry.uses >= entry.budget {
+        self.entries.swap_remove(pos);
+      }
     }
-    Some(evicted)
   }
 
   /// Per-query housekeeping. Evicts expired probes, records the self-send
@@ -134,14 +141,13 @@ impl ProbePool {
   /// pressure. Pass `picked = None` if the selector fell back to uniform
   /// random because pool occupancy was below the threshold.
   pub fn select_replica(&mut self, now: Instant) -> Option<u32> {
+    self.evict_expired(now);
+
     if self.entries.is_empty() {
-      self.evict_expired(now);
-      self.evict_per_query();
       return None;
     }
 
     let selected_replica_idx = select_by_hcl(&self.entries, self.q_rif).replica_idx;
-    self.evict_expired(now);
     self.mark_used(selected_replica_idx);
     self.evict_per_query();
     Some(selected_replica_idx)
@@ -164,30 +170,26 @@ impl ProbePool {
   }
 
   fn next_budget(&mut self) -> u32 {
-    let floor = self.b_reuse.floor();
-    let frac = self.b_reuse - floor;
-    self.b_reuse_acc += frac;
-
-    if self.b_reuse_acc >= 1.0 {
-      self.b_reuse_acc -= 1.0;
-      floor as u32 + 1
-    } else {
-      floor as u32
-    }
+    let budget = self.b_reuse + self.b_reuse_acc;
+    let floor = budget.floor();
+    self.b_reuse_acc = budget - floor;
+    floor as u32
   }
 
   /// Compute the next number of probes to evict.
   /// Uses dithering for fractional rates
   fn next_remove_count(&mut self) -> u32 {
-    let floor = self.r_remove.floor();
-    let frac = self.r_remove - floor;
-    self.r_remove_acc += frac;
+    let count = self.r_remove + self.r_remove_acc;
+    let floor = count.floor();
+    self.r_remove_acc = count - floor;
+    floor as u32
+  }
 
-    if self.r_remove_acc >= 1.0 {
-      self.r_remove_acc -= 1.0;
-      floor as u32 + 1
-    } else {
-      floor as u32
+  fn evict_per_query(&mut self) {
+    let k = self.next_remove_count();
+    for _ in 0 .. std::cmp::min(k, self.entries.len() as u32) {
+      let current_rule = self.next_eviction_rule.clone(); // Tmp for borrow checker
+      self.next_eviction_rule = current_rule.apply_and_next(self);
     }
   }
 
@@ -212,7 +214,7 @@ impl ProbePool {
       .min_by_key(|(_, p)| p.received_at)
       .map(|(i, _)| i)
     {
-      self.entries.remove(pos);
+      self.entries.swap_remove(pos);
     }
   }
 
@@ -220,44 +222,28 @@ impl ProbePool {
   /// from the cluster so the selector cannot pick a replica that no longer
   /// exists.
   pub fn remove_replica(&mut self, replica_idx: u32) {
-    self.entries.retain(|p| p.replica_idx != replica_idx);
-  }
-
-  fn evict_per_query(&mut self) {
-    let k = self.next_remove_count();
-    for _ in 0 .. k {
-      if self.entries.is_empty() {
-        break;
-      }
-
-      match self.next_eviction_rule {
-        EvictionRule::Oldest => {
-          self.remove_oldest();
-        },
-        EvictionRule::Worst => {
-          self.remove_worst_hcl();
-        },
-      }
-
-      self.next_eviction_rule = self.next_eviction_rule.flip();
+    if let Some(pos) = self
+      .entries
+      .iter()
+      .position(|p| p.replica_idx == replica_idx)
+    {
+      self.entries.swap_remove(pos);
     }
   }
-
 
   fn remove_worst_hcl(&mut self) {
     if self.entries.is_empty() {
       return;
     }
 
-    let worst_replica_idx =
-      crate::hcl::select_by_inverse_hcl(&self.entries, self.q_rif).replica_idx;
+    let worst_replica_idx = select_by_inverse_hcl(&self.entries, self.q_rif).replica_idx;
 
     if let Some(pos) = self
       .entries
       .iter()
       .position(|p| p.replica_idx == worst_replica_idx)
     {
-      self.entries.remove(pos);
+      self.entries.swap_remove(pos);
     }
   }
 }
@@ -286,9 +272,8 @@ mod tests {
     let t = Instant::now();
     p.push(entry(1, 100, 20, t)); // hot
     p.push(entry(2, 50, 20, t)); // cold
-
-    // selects cold by lowest latency (tied here, but it's the only cold)
-    assert_eq!(p.select_replica(t), Some(2));
+    assert_eq!(p.select_replica(t), Some(2)); // selects cold by lowest latency (tied here, but it's
+    // the only cold)
   }
 
   #[test]
