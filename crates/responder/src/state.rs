@@ -79,8 +79,9 @@ impl State {
 
   fn on_job_complete(&self, arrival_rif: u32, started: Instant) {
     self.dec_rif();
-    let latency_us = started.elapsed().as_micros().min(u32::MAX as u128) as u32;
-    record_sample(&self.ring, arrival_rif, latency_us, Instant::now());
+    let now = Instant::now();
+    let latency_us = now.saturating_duration_since(started).as_micros().min(u32::MAX as u128) as u32;
+    record_sample(&self.ring, arrival_rif, latency_us, now);
   }
 
   fn on_job_abandon(&self) {
@@ -536,5 +537,76 @@ mod tests {
     // Ring must have grown past the highest RIF written.
     let max_rif = base + (STRESS_GROW_THREADS as u32 - 1) * step + (span - 1);
     assert!(r.count() > max_rif as usize);
+  }
+
+  /// Production-pattern benchmark. Each thread mimics an Envoy worker on the
+  /// shared global ring: mostly probes (compute_probe), 1-in-4 completions
+  /// (record_sample) — the documented ~3:1 read:write ratio. All operations
+  /// cluster in a band `N ± FS_BAND` around an operating RIF, matching how the
+  /// real RIF counter hovers around its load-determined operating point.
+  ///
+  /// Tunable via env so one binary can be swept with hyperfine:
+  ///   FS_BAND  - half-width of the RIF band (default 2). Small = tight
+  ///              production-like clustering; large = diffuse like the
+  ///              512-wide stress test that showed no false sharing.
+  ///   FS_ITERS - iterations per thread (default 1_000_000).
+  #[test]
+  #[ignore = "stress test: run with --include-ignored"]
+  fn stress_production_pattern() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let band: u32 = std::env::var("FS_BAND")
+      .ok()
+      .and_then(|s| s.parse().ok())
+      .unwrap_or(2);
+    let iters: u32 = std::env::var("FS_ITERS")
+      .ok()
+      .and_then(|s| s.parse().ok())
+      .unwrap_or(1_000_000);
+    let threads = std::thread::available_parallelism()
+      .map(|n| n.get())
+      .unwrap_or(8);
+
+    // Operating RIF: away from 0 (no saturating clamp) and within
+    // INITIAL_BUCKETS so the hot path never triggers ring growth.
+    const N: u32 = 64;
+
+    let ring = Arc::new(Ring::new());
+    let barrier = Arc::new(Barrier::new(threads));
+
+    // Pre-seed the band so probes take the primary (>= 3 samples) path and
+    // never fall into the all-buckets fallback scan (which would touch every
+    // cache line and mask the band-local sharing we're measuring).
+    let now = Instant::now();
+    for rif in (N - band) ..= (N + band) {
+      for lat in [100, 200, 300, 400] {
+        record_sample(&ring, rif, lat, now);
+      }
+    }
+
+    let span = band * 2 + 1;
+    let handles: Vec<_> = (0 .. threads)
+      .map(|t| {
+        let ring = Arc::clone(&ring);
+        let barrier = Arc::clone(&barrier);
+        thread::spawn(move || {
+          let mut seed = 0x9E3779B97F4A7C15_u64 ^ (t as u64).wrapping_mul(0x100000001B3);
+          barrier.wait();
+          for i in 0u32 .. iters {
+            let rif = (N - band) + (lcg_next(&mut seed) % span);
+            if i & 0x3 == 0 {
+              record_sample(&ring, rif, i, Instant::now());
+            } else {
+              std::hint::black_box(compute_probe(&ring, rif, Instant::now()));
+            }
+          }
+        })
+      })
+      .collect();
+
+    for h in handles {
+      h.join().unwrap();
+    }
   }
 }
