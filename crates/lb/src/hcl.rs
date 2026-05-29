@@ -29,10 +29,7 @@ pub fn select_by_hcl(pool: &[ProbeEntry], q_rif: f32) -> &ProbeEntry {
     hot_pool.first().unwrap()
   } else {
     // "otherwise, the cold probe with the lowest latency is chosen.
-    cold_pool
-      .iter()
-      .min_by(|a, b| a.latency.cmp(&b.latency))
-      .unwrap()
+    cold_pool.iter().min_by_key(|a| a.latency).unwrap()
   }
 }
 
@@ -46,13 +43,10 @@ pub fn select_by_inverse_hcl(pool: &[ProbeEntry], q_rif: f32) -> &ProbeEntry {
   // Assume pool is not empty
   if !hot_pool.is_empty() {
     // If there are hot probes, we want to evict the worst hot probe (highest RIF)
-    hot_pool.iter().max_by_key(|a| a.rif).unwrap()
+    hot_pool.iter().last().unwrap()
   } else {
     // If no hot probes, we evict the worst cold probe (highest latency)
-    cold_pool
-      .iter()
-      .max_by(|a, b| a.latency.cmp(&b.latency))
-      .unwrap()
+    cold_pool.iter().max_by_key(|a| a.latency).unwrap()
   }
 }
 
