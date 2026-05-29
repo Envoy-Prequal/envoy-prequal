@@ -78,6 +78,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Run benchmark and save results")
     parser.add_argument("--policy", default="prequal", help="policy name")
     parser.add_argument("--profile", default="realistic", help="profile name")
+    parser.add_argument("--extensive", action="store_true", help="run for 10m with much higher load")
     return parser.parse_args()
 
 
@@ -177,6 +178,18 @@ def generate_config(out_dir, policy):
 
 def main():
     args = parse_args()
+    
+    if args.extensive:
+        os.environ["NIGHTHAWK_DURATION"] = "600"
+        os.environ["NIGHTHAWK_RPS"] = "1000"
+        os.environ["NIGHTHAWK_CONCURRENCY"] = "8"
+        os.environ["NIGHTHAWK_CONNECTIONS"] = "40"
+    else:
+        os.environ["NIGHTHAWK_DURATION"] = "10"
+        os.environ["NIGHTHAWK_RPS"] = "250"
+        os.environ["NIGHTHAWK_CONCURRENCY"] = "2"
+        os.environ["NIGHTHAWK_CONNECTIONS"] = "10"
+
     timestamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
     out_dir = RESULTS / f"{args.policy}-{args.profile}-{timestamp}"
     out_dir.mkdir(parents=True, exist_ok=True)
