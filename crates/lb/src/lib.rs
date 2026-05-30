@@ -84,13 +84,11 @@ impl LoadBalancer for PrequalLoadBalancer {
 
     let selected_index = if pool.len() >= 2 {
       pool
-        .select_replica()
+        .select_replica(Instant::now())
         .unwrap_or_else(|| rand::rng().random_range(0 .. healthy_host_count) as u32)
     } else {
       rand::rng().random_range(0 .. healthy_host_count) as u32
     };
-
-    pool.on_query(Instant::now(), Some(selected_index));
 
     Some(HostSelection::at_default_priority(selected_index))
   }
