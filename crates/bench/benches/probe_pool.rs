@@ -70,8 +70,7 @@ fn exercise_probe_pool(iterations: u64, inputs: &ProbeInputs) {
       now + Duration::from_nanos(1),
     ));
 
-    let picked = pool.select_replica();
-    pool.on_query(now, picked);
+    let picked = pool.select_replica(now);
     black_box(picked);
   }
 }
