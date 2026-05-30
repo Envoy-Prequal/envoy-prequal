@@ -87,6 +87,11 @@ impl PrequalLoadBalancer {
   // emitted from the async path is staged in `pending` and replayed here on
   // the Envoy worker thread.
   fn drain_pending_metrics(&mut self) {
+    // `pending` can only be poisoned if a prober task panicked while holding
+    // the lock. The code inside that lock (integer increments, HashMap/Vec
+    // ops) has no realistic panic source, so poison here implies a bug.
+    // Either way, the Envoy worker must not crash — skip this drain cycle and
+    // let the next choose_host call try again.
     let Ok(mut p) = self.pending.lock() else {
       return;
     };
@@ -150,7 +155,7 @@ impl PrequalLoadBalancer {
     };
 
     match selection {
-      Some((idx, partition)) => {
+      Some((_, partition)) => {
         self.record_pool_gauges(pool);
         let chose_counter = match partition {
           Partition::Hot => self.stats.select.chose_hot,
@@ -160,7 +165,6 @@ impl PrequalLoadBalancer {
         let _ = self
           .envoy_lb_config
           .increment_counter(self.stats.select.hcl, 1);
-        idx
       },
       None => {
         let _ = self.envoy_lb_config.set_gauge(self.stats.pool.hot_size, 0);
@@ -171,8 +175,12 @@ impl PrequalLoadBalancer {
         let _ = self
           .envoy_lb_config
           .increment_counter(self.stats.select.random_fallback, 1);
-        rand::rng().random_range(0 .. healthy_host_count) as u32
       },
+    }
+
+    match selection {
+      Some((idx, _)) => idx,
+      None => rand::rng().random_range(0 .. healthy_host_count) as u32,
     }
   }
 
@@ -311,13 +319,13 @@ mod tests {
     })
   }
 
-  fn build_lb(
-    seed: Vec<ProbeEntry>,
-  ) -> (
+  type BuildLbResult = (
     PrequalLoadBalancer,
     Arc<Mutex<HashMap<usize, u64>>>,
     Arc<LbStats>,
-  ) {
+  );
+
+  fn build_lb(seed: Vec<ProbeEntry>) -> BuildLbResult {
     let counters = Arc::new(Mutex::new(HashMap::<usize, u64>::new()));
 
     let mut cfg = MockEnvoyLbConfig::new();

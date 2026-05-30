@@ -105,9 +105,12 @@ pub fn send_probes(
 
   // Count probes actually dispatched (post-filter), not the raw probe_amount —
   // address lookup may have dropped entries.
-  let _ = ctx
+  if let Err(_err) = ctx
     .envoy_lb_config
-    .increment_counter(ctx.stats.probe.sent, replica_ips.len() as u64);
+    .increment_counter(ctx.stats.probe.sent, replica_ips.len() as u64)
+  {
+    // Counter updates are best-effort.
+  }
 
   let probe_pool = ctx.probe_pool.clone();
   let pending = ctx.pending.clone();
@@ -172,14 +175,11 @@ async fn send_probes_and_update_pool(
           }
         }
       },
-      Err(e) if e.is_timeout() => {
+      Err(e) => {
         if let Ok(mut p) = pending.lock() {
-          p.probes_timeout += 1;
-          *p.probes_failed.entry(replica.address.clone()).or_insert(0) += 1;
-        }
-      },
-      Err(_) => {
-        if let Ok(mut p) = pending.lock() {
+          if e.is_timeout() {
+            p.probes_timeout += 1;
+          }
           *p.probes_failed.entry(replica.address.clone()).or_insert(0) += 1;
         }
       },

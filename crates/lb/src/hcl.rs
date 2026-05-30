@@ -32,7 +32,7 @@ pub fn get_hot_cold(pool: &[ProbeEntry], q_rif: f32) -> (Vec<&ProbeEntry>, Vec<&
 
 /// Selects the next replica via Hot-Cold Lex (HCL) and reports which partition
 /// it came from. Panics if `pool` is empty — callers must check upstream.
-pub fn select_by_hcl<'a>(pool: &'a [ProbeEntry], q_rif: f32) -> (&'a ProbeEntry, Partition) {
+pub fn select_by_hcl(pool: &[ProbeEntry], q_rif: f32) -> (&ProbeEntry, Partition) {
   // "QRIF ∈ [0.6, 0.9] is a good choice", 0 is RIF-only control
   if pool.is_empty() {
     panic!("select_by_hcl called with empty pool")
