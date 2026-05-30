@@ -5,7 +5,7 @@ edition.workspace = true
 
 [lib]
 name = "prequal"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
 [dependencies]
