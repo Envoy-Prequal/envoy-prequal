@@ -10,7 +10,10 @@ pub fn get_hot_cold(pool: &[ProbeEntry], q_rif: f32) -> (Vec<&ProbeEntry>, Vec<&
   sorted_pool.sort_unstable_by_key(|a| a.rif);
   let boundary_index = (sorted_pool.len() - 1) as f32 * q_rif;
 
-  (sorted_pool.split_off(boundary_index.floor() as usize + 1), sorted_pool)
+  (
+    sorted_pool.split_off(boundary_index.floor() as usize),
+    sorted_pool,
+  )
 }
 
 pub fn select_by_hcl(pool: &[ProbeEntry], q_rif: f32) -> &ProbeEntry {
