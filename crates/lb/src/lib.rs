@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn program_init() -> bool {
-  true
+  true // so true!!!
 }
 
 fn new_lb_config(
@@ -54,6 +54,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
       probe_pool: self.probe_pool.clone(),
       prober_state: ProberState::new(),
       probe_rate: self.lb_config.effective_probe_rate(),
+      sync_probing: self.lb_config.effective_sync_probing(),
     })
   }
 }
@@ -63,6 +64,7 @@ struct PrequalLoadBalancer {
   probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
   prober_state: ProberState,
   probe_rate: f64,
+  sync_probing: bool,
 }
 
 impl LoadBalancer for PrequalLoadBalancer {
@@ -72,13 +74,24 @@ impl LoadBalancer for PrequalLoadBalancer {
       return None;
     }
 
-    prober::send_probes(
-      envoy_lb,
-      &mut self.prober_state,
-      self.probe_rate,
-      healthy_host_count,
-      self.probe_pool.clone(),
-    );
+
+    if self.sync_probing {
+      prober::send_probes_sync(
+        envoy_lb,
+        &mut self.prober_state,
+        self.probe_rate,
+        healthy_host_count,
+        self.probe_pool.clone(),
+      );
+    } else {
+      prober::send_probes_async(
+        envoy_lb,
+        &mut self.prober_state,
+        self.probe_rate,
+        healthy_host_count,
+        self.probe_pool.clone(),
+      );
+    }
 
     let mut pool = self.probe_pool.lock().unwrap();
 

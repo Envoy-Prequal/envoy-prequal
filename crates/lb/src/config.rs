@@ -14,6 +14,8 @@ const DEFAULT_POOL_SIZE: u32 = 16;
 const DEFAULT_MAX_AGE_MS: u32 = 100;
 const DEFAULT_B_REUSE: f32 = 2.0;
 const DEFAULT_R_REMOVE: f32 = 0.5;
+const DEFAULT_SYNC_PROBING: bool = false;
+
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -24,6 +26,7 @@ pub struct PrequalLbConfig {
   pub max_age_ms: Option<u32>,
   pub b_reuse: Option<f32>,
   pub r_remove: Option<f32>,
+  pub sync_probing: Option<bool>,
 }
 
 impl PrequalLbConfig {
@@ -44,6 +47,9 @@ impl PrequalLbConfig {
   }
   pub fn effective_r_remove(&self) -> f32 {
     self.r_remove.unwrap_or(DEFAULT_R_REMOVE)
+  }
+  pub fn effective_sync_probing(&self) -> bool {
+    self.sync_probing.unwrap_or(DEFAULT_SYNC_PROBING)
   }
 }
 
@@ -98,15 +104,20 @@ mod tests {
     assert_eq!(c.effective_max_age_ms(), DEFAULT_MAX_AGE_MS as u64);
     assert_eq!(c.effective_b_reuse(), DEFAULT_B_REUSE);
     assert_eq!(c.effective_r_remove(), DEFAULT_R_REMOVE);
+    assert_eq!(c.effective_sync_probing(), DEFAULT_SYNC_PROBING);
   }
 
   #[test]
   fn valid_json_overrides_defaults() {
-    let p = write_tmp("valid", r#"{"q_rif":0.9,"pool_size":32}"#);
+    let p = write_tmp(
+      "valid",
+      r#"{"q_rif":0.9,"pool_size":32,"sync_probing":true}"#,
+    );
     let c = load_from(&p);
     assert!((c.effective_q_rif() - 0.9).abs() < 1e-6);
     assert_eq!(c.effective_pool_size(), 32);
     assert_eq!(c.effective_max_age_ms(), DEFAULT_MAX_AGE_MS as u64); // default
+    assert_eq!(c.effective_sync_probing(), true);
     let _ = fs::remove_file(&p);
   }
 
