@@ -1,3 +1,4 @@
+#![allow(clippy::bool_assert_comparison)]
 //! Static PrequalLbConfig loaded once at LB init from a JSON file.
 //!
 //! Path comes from PREQUAL_CONFIG_PATH env var, defaulting to

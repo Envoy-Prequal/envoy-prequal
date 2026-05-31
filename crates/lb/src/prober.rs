@@ -61,7 +61,7 @@ fn get_probe_amount(probe_rate: f64, prober_state: &mut ProberState) -> usize {
     prober_state.probe_rate_remainder -= 1.0;
     probe_amount += 1;
   }
-  return probe_amount;
+  probe_amount
 }
 
 fn get_replica_ips_to_probe(
@@ -76,7 +76,7 @@ fn get_replica_ips_to_probe(
 
   // if a replica returns None as the ip it's filtered out here, so the amount of probes sent might
   // be lower than the computed probe amount.
-  return pick_replicas_to_probe(probe_amount, healthy_host_count)
+  pick_replicas_to_probe(probe_amount, healthy_host_count)
     .iter()
     .filter_map(|index| {
       let address = envoy_lb.get_healthy_host_address(0, *index)?;
@@ -86,7 +86,7 @@ fn get_replica_ips_to_probe(
         priority: 0,
       })
     })
-    .collect::<Vec<Replica>>();
+    .collect::<Vec<Replica>>()
 }
 
 /// Uses a seperate thread to send probes to replicas
