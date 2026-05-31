@@ -60,6 +60,7 @@ pub struct ProbePool {
   r_remove_acc: f32,
   q_rif: f32,
   next_eviction_rule: EvictionRule,
+  lower_bound_received_at: Instant,
 }
 
 impl ProbePool {
@@ -79,6 +80,7 @@ impl ProbePool {
       r_remove_acc: 0.0,
       q_rif,
       next_eviction_rule: EvictionRule::Oldest,
+      lower_bound_received_at: Instant::now(),
     }
   }
 
@@ -196,6 +198,11 @@ impl ProbePool {
   /// Evict probes that have been received too long ago.
   /// Prequal eviction mehchanism III.
   fn evict_expired(&mut self, now: Instant) {
+    if now.duration_since(self.lower_bound_received_at) < self.max_age {
+      return;
+    }
+
+    self.lower_bound_received_at = now;
     self
       .entries
       .retain(|p| now.duration_since(p.received_at) < self.max_age);
@@ -273,7 +280,7 @@ mod tests {
     p.push(entry(1, 100, 20, t)); // hot
     p.push(entry(2, 50, 20, t)); // cold
     assert_eq!(p.select_replica(t), Some(2)); // selects cold by lowest latency (tied here, but it's
-    // the only cold)
+                                              // the only cold)
   }
 
   #[test]
