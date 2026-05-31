@@ -8,10 +8,10 @@ pub fn get_hot_cold(pool: &[ProbeEntry], q_rif: f32) -> (Vec<&ProbeEntry>, Vec<&
   // quantile (QRIF) of the estimated distribution, otherwise cold."
   let mut sorted_pool: Vec<&ProbeEntry> = pool.iter().collect();
   sorted_pool.sort_unstable_by_key(|a| a.rif);
-  let boundary_index = (sorted_pool.len() - 1) as f32 * q_rif;
+  let boundary_index = (sorted_pool.len() as f32 * q_rif).floor() as usize;
 
   (
-    sorted_pool.split_off(boundary_index.floor() as usize),
+    sorted_pool.split_off(boundary_index),
     sorted_pool,
   )
 }
