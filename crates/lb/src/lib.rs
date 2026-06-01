@@ -12,7 +12,7 @@ use crate::metrics::{LbStats, PendingMetrics, PendingMetricsHandle};
 use crate::prober::ProberState;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use rand::RngExt;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -81,68 +81,88 @@ struct PrequalLoadBalancer {
 }
 
 impl PrequalLoadBalancer {
-  // Drain prober-side metric updates: Envoy's stat_name_pool (touched by
-  // every *_vec op) and ParentHistogramImpl::recordValue (needs worker TLS)
-  // both segfault when called from the prober's tokio threads. Everything
-  // emitted from the async path is staged in `pending` and replayed here on
-  // the Envoy worker thread.
+  // Thin wrappers over the Envoy stat ops. Every emit is best-effort: the
+  // `Result` is discarded so a metrics hiccup never fails host selection.
+  fn inc(&self, counter: EnvoyCounterId, n: u64) {
+    let _ = self.envoy_lb_config.increment_counter(counter, n);
+  }
+
+  fn inc_vec(&self, counter: EnvoyCounterVecId, label: &str, n: u64) {
+    let _ = self
+      .envoy_lb_config
+      .increment_counter_vec(counter, &[label], n);
+  }
+
+  fn gauge(&self, gauge: EnvoyGaugeId, v: u64) {
+    let _ = self.envoy_lb_config.set_gauge(gauge, v);
+  }
+
+  fn hist(&self, hist: EnvoyHistogramId, v: u64) {
+    let _ = self.envoy_lb_config.record_histogram_value(hist, v);
+  }
+
+  /// Replays one per-replica counter-vec map onto Envoy, recording labels seen
+  /// for the first time in `newly_seen` so they can be zero-seeded later. A
+  /// free function rather than a method so it can borrow `seen` mutably while
+  /// the caller still holds the `pending` lock.
+  fn drain_labeled(
+    cfg: &dyn EnvoyLbConfig,
+    counter: EnvoyCounterVecId,
+    map: &mut HashMap<String, u64>,
+    seen: &mut HashSet<String>,
+    newly_seen: &mut Vec<String>,
+  ) {
+    for (replica, count) in map.drain() {
+      let _ = cfg.increment_counter_vec(counter, &[&replica], count);
+      if seen.insert(replica.clone()) {
+        newly_seen.push(replica);
+      }
+    }
+  }
+
+  /// Replays metric updates staged by the prober threads onto the Envoy worker
+  /// thread (see `PendingMetrics` for why they cannot be emitted directly).
   fn drain_pending_metrics(&mut self) {
-    // `pending` can only be poisoned if a prober task panicked while holding
-    // the lock. The code inside that lock (integer increments, HashMap/Vec
-    // ops) has no realistic panic source, so poison here implies a bug.
-    // Either way, the Envoy worker must not crash — skip this drain cycle and
-    // let the next choose_host call try again.
+    // Skip this cycle on a poisoned lock rather than crash the Envoy worker;
+    // the next choose_host retries.
     let Ok(mut p) = self.pending.lock() else {
       return;
     };
+    let cfg = &*self.envoy_lb_config;
     let mut newly_seen: Vec<String> = Vec::new();
-    for (replica, count) in p.probes_ok.drain() {
-      let _ = self
-        .envoy_lb_config
-        .increment_counter_vec(self.stats.probe.ok, &[&replica], count);
-      if self.seen_replicas.insert(replica.clone()) {
-        newly_seen.push(replica);
-      }
-    }
-    for (replica, count) in p.probes_failed.drain() {
-      let _ =
-        self
-          .envoy_lb_config
-          .increment_counter_vec(self.stats.probe.failed, &[&replica], count);
-      if self.seen_replicas.insert(replica.clone()) {
-        newly_seen.push(replica);
-      }
-    }
+    Self::drain_labeled(
+      cfg,
+      self.stats.probe.ok,
+      &mut p.probes_ok,
+      &mut self.seen_replicas,
+      &mut newly_seen,
+    );
+    Self::drain_labeled(
+      cfg,
+      self.stats.probe.failed,
+      &mut p.probes_failed,
+      &mut self.seen_replicas,
+      &mut newly_seen,
+    );
     if p.probes_timeout > 0 {
-      let _ = self
-        .envoy_lb_config
-        .increment_counter(self.stats.probe.timeout, p.probes_timeout);
+      self.inc(self.stats.probe.timeout, p.probes_timeout);
       p.probes_timeout = 0;
     }
     if p.evict_oldest_from_push > 0 {
-      let _ = self
-        .envoy_lb_config
-        .increment_counter(self.stats.evict.oldest, p.evict_oldest_from_push);
+      self.inc(self.stats.evict.oldest, p.evict_oldest_from_push);
       p.evict_oldest_from_push = 0;
     }
     for v in p.probe_latency_us.drain(..) {
-      let _ = self
-        .envoy_lb_config
-        .record_histogram_value(self.stats.probe.latency_us, v);
+      self.hist(self.stats.probe.latency_us, v);
     }
     drop(p);
 
-    // Seed newly-seen counter-vec labels with a zero-value increment. Without
-    // this, Prometheus only learns about a label after the first non-zero
-    // increment, so the Grafana panel renders `no data` for a replica that
-    // has been healthy (i.e. no `probes_failed`) since startup.
+    // Zero-seed labels for newly-seen replicas: Prometheus only exposes a label
+    // after its first increment, so without this a healthy replica (no
+    // failures yet) renders as `no data` in Grafana.
     for replica in newly_seen {
-      let _ = self
-        .envoy_lb_config
-        .increment_counter_vec(self.stats.probe.ok, &[&replica], 0);
-      let _ = self
-        .envoy_lb_config
-        .increment_counter_vec(self.stats.probe.failed, &[&replica], 0);
+      self.inc_vec(self.stats.probe.ok, &replica, 0);
+      self.inc_vec(self.stats.probe.failed, &replica, 0);
     }
   }
 
@@ -155,32 +175,25 @@ impl PrequalLoadBalancer {
     };
 
     match selection {
-      Some((_, partition)) => {
+      Some((idx, partition)) => {
         self.record_pool_gauges(pool);
-        let chose_counter = match partition {
-          Partition::Hot => self.stats.select.chose_hot,
-          Partition::Cold => self.stats.select.chose_cold,
-        };
-        let _ = self.envoy_lb_config.increment_counter(chose_counter, 1);
-        let _ = self
-          .envoy_lb_config
-          .increment_counter(self.stats.select.hcl, 1);
+        self.inc(self.stats.select.hcl, 1);
+        self.inc(
+          match partition {
+            Partition::Hot => self.stats.select.chose_hot,
+            Partition::Cold => self.stats.select.chose_cold,
+          },
+          1,
+        );
+        idx
       },
       None => {
-        let _ = self.envoy_lb_config.set_gauge(self.stats.pool.hot_size, 0);
-        let _ = self.envoy_lb_config.set_gauge(self.stats.pool.cold_size, 0);
-        let _ = self
-          .envoy_lb_config
-          .set_gauge(self.stats.pool.rif_limit_current, 0);
-        let _ = self
-          .envoy_lb_config
-          .increment_counter(self.stats.select.random_fallback, 1);
+        self.gauge(self.stats.pool.hot_size, 0);
+        self.gauge(self.stats.pool.cold_size, 0);
+        self.gauge(self.stats.pool.rif_limit_current, 0);
+        self.inc(self.stats.select.random_fallback, 1);
+        rand::rng().random_range(0 .. healthy_host_count) as u32
       },
-    }
-
-    match selection {
-      Some((idx, _)) => idx,
-      None => rand::rng().random_range(0 .. healthy_host_count) as u32,
     }
   }
 
@@ -192,13 +205,9 @@ impl PrequalLoadBalancer {
       }),
       None => (0, 0),
     };
-    let _ = self
-      .envoy_lb_config
-      .set_gauge(self.stats.pool.hot_size, hot);
-    let _ = self
-      .envoy_lb_config
-      .set_gauge(self.stats.pool.cold_size, cold);
-    let _ = self.envoy_lb_config.set_gauge(
+    self.gauge(self.stats.pool.hot_size, hot);
+    self.gauge(self.stats.pool.cold_size, cold);
+    self.gauge(
       self.stats.pool.rif_limit_current,
       threshold.unwrap_or(0) as u64,
     );
@@ -210,30 +219,18 @@ impl PrequalLoadBalancer {
     pool_len: usize,
     choose_host_latency_us: u64,
   ) {
-    if report.oldest > 0 {
-      let _ = self
-        .envoy_lb_config
-        .increment_counter(self.stats.evict.oldest, report.oldest as u64);
+    for (count, counter) in [
+      (report.oldest, self.stats.evict.oldest),
+      (report.worst, self.stats.evict.worst),
+      (report.expired, self.stats.evict.expired),
+      (report.reuse_budget, self.stats.evict.reuse_budget),
+    ] {
+      if count > 0 {
+        self.inc(counter, count as u64);
+      }
     }
-    if report.worst > 0 {
-      let _ = self
-        .envoy_lb_config
-        .increment_counter(self.stats.evict.worst, report.worst as u64);
-    }
-    if report.expired > 0 {
-      let _ = self
-        .envoy_lb_config
-        .increment_counter(self.stats.evict.expired, report.expired as u64);
-    }
-    if report.reuse_budget > 0 {
-      let _ = self
-        .envoy_lb_config
-        .increment_counter(self.stats.evict.reuse_budget, report.reuse_budget as u64);
-    }
-    let _ = self
-      .envoy_lb_config
-      .set_gauge(self.stats.pool.size, pool_len as u64);
-    let _ = self.envoy_lb_config.record_histogram_value(
+    self.gauge(self.stats.pool.size, pool_len as u64);
+    self.hist(
       self.stats.select.choose_host_latency_us,
       choose_host_latency_us,
     );
@@ -286,7 +283,6 @@ mod tests {
   use crate::metrics::{EvictStats, PoolStats, ProbeStats, SelectStats};
   use crate::probe_pool::ProbeEntry;
   use envoy_proxy_dynamic_modules_rust_sdk::{MockEnvoyLbConfig, MockEnvoyLoadBalancer};
-  use std::collections::HashMap;
 
   fn dummy_stats() -> Arc<LbStats> {
     Arc::new(LbStats {
@@ -341,7 +337,7 @@ mod tests {
     cfg.expect_record_histogram_value().returning(|_, _| Ok(()));
 
     let stats = dummy_stats();
-    let mut pool = probe_pool::ProbePool::new(16, Duration::from_millis(100), 2.0, 0.0, 0.6);
+    let mut pool = probe_pool::ProbePool::new(16, Duration::from_millis(100), 2.0, 0.0, 0.75);
     for e in seed {
       pool.push(e);
     }
@@ -393,7 +389,7 @@ mod tests {
   #[test]
   fn choose_host_cold_pick_increments_chose_cold() {
     let t = Instant::now();
-    // q_rif = 0.6 → boundary index = floor(1 * 0.6) = 0 → threshold = sorted[0].rif = 10.
+    // q_rif = 0.75 → boundary index = floor(1 * 0.75) = 0 → threshold = sorted[0].rif = 10.
     // cold_low_lat has rif==threshold so it's cold; hot_high_rif has rif>threshold so it's hot.
     // HCL picks the cold probe with lowest latency → cold_low_lat (replica 7).
     let cold_low_lat = ProbeEntry::new(7, 10, Duration::from_millis(20), t);

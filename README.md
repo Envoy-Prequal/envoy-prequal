@@ -90,9 +90,9 @@ Envoy admin / stats: `http://localhost:9901`.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `q_rif` | float | `0.75` | RIF quantile for hot/cold classification |
-| `probe_rate` | float | `1.0` | Probe requests per incoming request |
+| `probe_rate` | float | `2.0` | Probe requests per incoming request |
 | `pool_size` | integer | `16` | Max probe responses retained in pool |
-| `max_age_ms` | integer | `500` | Max age of a pool entry in milliseconds |
+| `max_age_ms` | integer | `100` | Max age of a pool entry in milliseconds |
 | `b_reuse` | float | `2.0` | Per-probe reuse budget |
 | `r_remove` | float | `0.5` | Per-query eviction rate |
 

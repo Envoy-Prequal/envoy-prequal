@@ -8,20 +8,15 @@ use envoy_proxy_dynamic_modules_rust_sdk::{
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// Metric updates deferred from the prober's background tokio thread. Envoy's
-/// stat backends are not safe to touch from non-worker threads:
-/// - `stat_name_pool_` (used by every `*_vec` op) is a `std::vector` with no internal lock, so two
-///   threads racing on it corrupts memory.
-/// - `ParentHistogramImpl::recordValue` requires thread-local storage that only Envoy workers have
-///   initialized.
+/// Metric updates staged by the prober's tokio threads for the Envoy worker to
+/// emit later. Envoy's stat backends are not safe to touch off the worker:
+/// `stat_name_pool_` (every `*_vec` op) is an unlocked `std::vector`, and
+/// `ParentHistogramImpl::recordValue` needs worker-only thread-local storage.
+/// The next `choose_host` call drains this and emits on the worker thread.
 ///
-/// The prober queues everything here; the next `choose_host` call drains and
-/// emits the increments on the Envoy worker thread.
-///
-/// Note: only the `push`-time (FIFO) eviction crosses the thread boundary via
-/// `evict_oldest_from_push` — every other eviction kind (worst / expired /
-/// reuse-budget) happens on the Envoy worker thread inside `on_query`, so it
-/// flows out through `EvictReport` and is emitted directly.
+/// Only push-time (FIFO) eviction crosses the thread boundary, via
+/// `evict_oldest_from_push`; the other eviction kinds run on the worker inside
+/// `on_query` and flow out through `EvictReport`.
 #[derive(Default)]
 pub struct PendingMetrics {
   pub probes_ok: HashMap<String, u64>,
@@ -78,9 +73,8 @@ pub struct LbStats {
 }
 
 impl LbStats {
-  /// Registers every stat against the Envoy config. Bails with `None` on the
-  /// first registration error so the LB cannot start in a partially-instrumented
-  /// state where a downstream `increment_counter`/`set_gauge` call would panic.
+  /// Defines every stat, bailing with `None` on the first error so the LB never
+  /// starts partially instrumented (a later emit on an undefined stat panics).
   pub fn register(cfg: &dyn EnvoyLbConfig) -> Option<Arc<Self>> {
     Some(Arc::new(Self {
       probe: ProbeStats {

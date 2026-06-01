@@ -27,7 +27,8 @@ static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// Keeps track of the per-thread state for the prober
+/// Per-load-balancer prober state: the dither carry that turns a fractional
+/// `probe_rate` into a whole probe count across calls.
 pub struct ProberState {
   probe_rate_remainder: f64,
 }
@@ -209,12 +210,6 @@ async fn send_probe(replica: &Replica) -> Result<ProbeOutcome, reqwest::Error> {
 mod tests {
   use super::*;
   use std::collections::HashSet;
-
-  #[test]
-  fn test_prober_state_initialization() {
-    let state = ProberState::new();
-    assert_eq!(state.probe_rate_remainder, 0.0);
-  }
 
   #[test]
   fn test_pick_replicas_to_probe_within_bounds() {

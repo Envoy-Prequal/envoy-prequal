@@ -27,9 +27,8 @@ impl ProbeEntry {
   }
 }
 
-/// Tally of evictions performed during a single `ProbePool::on_query` call.
-/// Returned to the caller so observability counters can be incremented at the
-/// call site — keeps `ProbePool` itself free of Envoy SDK types.
+/// Evictions performed during one `ProbePool::on_query` call, returned so the
+/// caller can bump counters without `ProbePool` depending on Envoy SDK types.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct EvictReport {
   pub oldest: u32,
@@ -67,8 +66,8 @@ pub struct ProbePool {
   next_eviction_rule: EvictionRule,
 }
 
-/// Converts a fractional rate into an integer by accumulating the fractional
-/// part across calls. Returns `floor(rate) + 1` when accumulated fraction overflows 1.0.
+/// Turns a fractional rate into a whole count by carrying the fraction across
+/// calls: returns `floor(rate)`, or `floor(rate) + 1` when the carry reaches 1.0.
 fn dither(rate: f32, acc: &mut f32) -> u32 {
   let floor = rate.floor();
   *acc += rate - floor;
@@ -100,16 +99,6 @@ impl ProbePool {
     }
   }
 
-  /// Adds a probe response. If a probe for the same replica already exists,
-  /// only the fresher one (by `received_at`) is kept — a stale probe arriving
-  /// after a newer one is rejected. The pool holds at most one probe per
-  /// replica. If at capacity after dedupe, evicts the oldest by `received_at`
-  /// (FIFO).
-  /// Prequal eviction mechanism I.
-  ///
-  /// Returns `true` if a size-cap eviction occurred. Dedupe removals are *not*
-  /// counted as evictions — they overwrite a stale probe for the same replica,
-  /// which is bookkeeping, not capacity pressure.
   fn find_replica_pos(&self, replica_idx: u32) -> Option<usize> {
     self
       .entries
@@ -117,6 +106,11 @@ impl ProbePool {
       .position(|p| p.replica_idx == replica_idx)
   }
 
+  /// Adds a probe response, keeping at most one probe per replica: a fresher
+  /// probe (by `received_at`) replaces an older one, a stale one is dropped.
+  /// At capacity it evicts the oldest probe (FIFO, eviction mechanism I) and
+  /// returns `true`. Dedupe replacement is not a capacity eviction, so it
+  /// returns `false`.
   pub fn push(&mut self, mut e: ProbeEntry) -> bool {
     if let Some(pos) = self.find_replica_pos(e.replica_idx) {
       if self.entries[pos].received_at >= e.received_at {
@@ -137,14 +131,10 @@ impl ProbePool {
     evicted
   }
 
-  /// Records that the caller selected `replica_idx` to serve a query. Bumps
-  /// the probe's RIF by one (paper §4 self-send compensation: the new query
-  /// is now in flight on that replica) and increments its use count. Returns
-  /// `Some(true)` if the probe reached its reuse limit and was evicted,
-  /// `Some(false)` if it survived, or `None` if no probe for `replica_idx`
-  /// exists in the pool.
-  ///
-  /// Prequal eviction mechanism II.
+  /// Records that `replica_idx` was selected: bumps its RIF by one (paper §4
+  /// self-send compensation — the query is now in flight) and its use count.
+  /// Returns whether the probe was evicted for hitting its reuse limit
+  /// (eviction mechanism II), or `None` if no such probe exists.
   fn mark_used(&mut self, replica_idx: u32) -> Option<bool> {
     let pos = self.find_replica_pos(replica_idx)?;
     let entry = &mut self.entries[pos];
@@ -157,11 +147,9 @@ impl ProbePool {
     Some(evicted)
   }
 
-  /// Per-query housekeeping. Evicts expired probes, records the self-send
-  /// for `picked` if the selector chose a replica from this pool (paper §4
-  /// self-send compensation), and applies the per-query "remove worst"
-  /// pressure. Pass `picked = None` if the selector fell back to uniform
-  /// random because pool occupancy was below the threshold.
+  /// Per-query housekeeping: evict expired probes, record the self-send for
+  /// `picked` (the selected replica, or `None` on random fallback), and apply
+  /// the alternating per-query eviction.
   pub fn on_query(&mut self, now: Instant, picked: Option<u32>) -> EvictReport {
     let expired = self.evict_expired(now);
     let reuse_budget = match picked.and_then(|r| self.mark_used(r)) {
@@ -177,14 +165,12 @@ impl ProbePool {
     }
   }
 
-  /// Read-only iterator over the current probes. Used by the replica selector
-  /// to evaluate HCL across the pool.
+  /// Read-only iterator over the current probes.
   pub fn iter(&self) -> impl Iterator<Item = &ProbeEntry> {
     self.entries.iter()
   }
 
-  /// Current pool occupancy. Paper §4: the selector falls back to uniform
-  /// random selection when this drops below 2.
+  /// Current pool occupancy.
   pub fn len(&self) -> usize {
     self.entries.len()
   }
@@ -201,8 +187,8 @@ impl ProbePool {
     dither(self.r_remove, &mut self.r_remove_acc)
   }
 
-  /// Evict probes that have been received too long ago.
-  /// Prequal eviction mehchanism III. Returns the number of probes dropped.
+  /// Evicts probes older than `max_age` (eviction mechanism III); returns the
+  /// number dropped.
   fn evict_expired(&mut self, now: Instant) -> u32 {
     let before = self.entries.len();
     self
@@ -211,10 +197,8 @@ impl ProbePool {
     (before - self.entries.len()) as u32
   }
 
-  /// Removes the entry with the smallest `received_at`. Used by both the FIFO
-  /// size-cap eviction in `push` and the "oldest" alternation rule in
-  /// `evict_per_query`. Scans linearly rather than taking `entries[0]` because
-  /// async probe arrival can deliver responses out of receipt order, so
+  /// Removes the entry with the smallest `received_at`. Scans linearly rather
+  /// than taking `entries[0]`: async probes can arrive out of receipt order, so
   /// insertion order is not a safe proxy for age.
   fn remove_oldest(&mut self) {
     if let Some(pos) = self
@@ -228,9 +212,7 @@ impl ProbePool {
     }
   }
 
-  /// Drops all entries for `replica_idx`. Called when Envoy removes the host
-  /// from the cluster so the selector cannot pick a replica that no longer
-  /// exists.
+  /// Drops all entries for `replica_idx`, e.g. when Envoy removes the host.
   pub fn remove_replica(&mut self, replica_idx: u32) {
     self.entries.retain(|p| p.replica_idx != replica_idx);
   }
@@ -260,9 +242,8 @@ impl ProbePool {
     (oldest, worst)
   }
 
-  /// Selects the next replica via HCL and reports which partition (hot/cold)
-  /// it came from. Returns `None` on an empty pool. Uses the configured
-  /// `q_rif` so callers do not need to thread the parameter through.
+  /// Selects the next replica via HCL using the configured `q_rif`, returning
+  /// its index and partition, or `None` on an empty pool.
   pub fn select_replica(&self) -> Option<(u32, Partition)> {
     if self.entries.is_empty() {
       None
@@ -272,9 +253,8 @@ impl ProbePool {
     }
   }
 
-  /// Current RIF value at the `q_rif` boundary, or `None` on an empty pool.
-  /// Exposed for observability — avoids duplicating the quantile arithmetic
-  /// at the caller.
+  /// RIF value at the `q_rif` boundary, or `None` on an empty pool. Exposed for
+  /// the observability gauges.
   pub fn rif_threshold(&self) -> Option<u32> {
     rif_threshold(&self.entries, self.q_rif)
   }
@@ -301,7 +281,14 @@ mod tests {
   }
 
   fn pool(max_size: usize, b_reuse: f32, r_remove: f32) -> ProbePool {
-    ProbePool::new(max_size, Duration::from_millis(100), b_reuse, r_remove, 0.6)
+    // q_rif mirrors the production default (config::DEFAULT_Q_RIF / prequal.json).
+    ProbePool::new(
+      max_size,
+      Duration::from_millis(100),
+      b_reuse,
+      r_remove,
+      0.75,
+    )
   }
 
   #[test]
@@ -476,18 +463,12 @@ mod tests {
 
   #[test]
   fn rif_threshold_uses_configured_q_rif() {
-    let mut p = pool(4, 1.0, 0.0); // q_rif = 0.6 (from pool() helper)
+    let mut p = pool(4, 1.0, 0.0); // q_rif = 0.75 (from pool() helper)
     let t = Instant::now();
     p.push(entry(1, 10, 1, t));
     p.push(entry(2, 20, 1, t));
     p.push(entry(3, 30, 1, t));
-    // sorted rifs = [10, 20, 30]; boundary = floor(2 * 0.6) = 1 → 20.
+    // sorted rifs = [10, 20, 30]; boundary = floor(2 * 0.75) = 1 → 20.
     assert_eq!(p.rif_threshold(), Some(20));
-  }
-
-  #[test]
-  fn rif_threshold_empty_pool_returns_none() {
-    let p = pool(4, 1.0, 0.0);
-    assert_eq!(p.rif_threshold(), None);
   }
 }

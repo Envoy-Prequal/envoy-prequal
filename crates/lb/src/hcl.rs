@@ -1,16 +1,14 @@
 use crate::probe_pool::ProbeEntry;
 
-/// Which side of the RIF quantile boundary a probe falls on. Returned alongside
-/// the selected probe so callers can attribute the pick without recomputing
-/// the partition.
+/// Which side of the RIF quantile boundary the HCL pick fell on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Partition {
   Hot,
   Cold,
 }
 
-/// RIF value at the `q_rif` quantile boundary. Probes with `rif > threshold`
-/// are hot; the rest are cold. Returns `None` on an empty pool.
+/// RIF value at the `q_rif` quantile boundary; `None` on an empty pool. Probes
+/// with `rif > threshold` are hot, the rest cold.
 pub fn rif_threshold(pool: &[ProbeEntry], q_rif: f32) -> Option<u32> {
   if pool.is_empty() {
     return None;
@@ -30,17 +28,19 @@ pub fn get_hot_cold(pool: &[ProbeEntry], q_rif: f32) -> (Vec<&ProbeEntry>, Vec<&
   pool.iter().partition(|entry| entry.rif > threshold)
 }
 
-/// Selects the next replica via Hot-Cold Lex (HCL) and reports which partition
-/// it came from. Panics if `pool` is empty — callers must check upstream.
+/// Selects the next replica via Hot-Cold Lex (HCL), returning the pick and its
+/// partition. Panics on an empty pool — callers must check upstream.
 pub fn select_by_hcl(pool: &[ProbeEntry], q_rif: f32) -> (&ProbeEntry, Partition) {
-  // "QRIF ∈ [0.6, 0.9] is a good choice", 0 is RIF-only control
   if pool.is_empty() {
     panic!("select_by_hcl called with empty pool")
   }
   let (hot_pool, cold_pool) = get_hot_cold(pool, q_rif);
 
   if cold_pool.is_empty() {
-    // "if all probes in the pool are hot, then the one with lowest RIF is chosen"
+    // Effectively unreachable: `threshold` is an RIF value taken from the pool
+    // (the boundary sample), and that sample is itself cold (`rif > threshold`
+    // is false), so cold_pool always holds >= 1 entry. Kept as a defensive
+    // fallback for the paper's "all probes hot -> lowest RIF" rule.
     (hot_pool.first().unwrap(), Partition::Hot)
   } else {
     // "otherwise, the cold probe with the lowest latency is chosen."
@@ -77,25 +77,28 @@ mod tests {
   use std::time::{Duration, Instant};
 
   #[test]
-  fn basic_hcl_hot_test() {
-    let p1: ProbeEntry = ProbeEntry::new(0, 100, Duration::from_millis(20), Instant::now());
-    let p2: ProbeEntry = ProbeEntry::new(1, 50, Duration::from_millis(20), Instant::now());
-    let pool = [p1, p2];
+  fn hcl_prefers_cold_over_hot() {
+    // threshold = 50 (boundary sample), so rif=100 is hot, rif=50 is cold.
+    // HCL picks the cold replica over the hot one.
+    let pool = [
+      ProbeEntry::new(0, 100, Duration::from_millis(20), Instant::now()),
+      ProbeEntry::new(1, 50, Duration::from_millis(20), Instant::now()),
+    ];
     let (pick, part) = select_by_hcl(&pool, 0.5);
     assert_eq!(&pool[1], pick);
     assert_eq!(part, Partition::Cold);
   }
 
   #[test]
-  fn basic_hcl_cold_test() {
-    let p1: ProbeEntry = ProbeEntry::new(0, 100, Duration::from_millis(5), Instant::now());
-    let p2: ProbeEntry = ProbeEntry::new(1, 50, Duration::from_millis(20), Instant::now());
-    let pool = [p1, p2];
+  fn hcl_all_cold_picks_lowest_latency() {
+    // q_rif=1.0 → threshold = max rif (100); nothing exceeds it, so both are
+    // cold and the lowest-latency cold probe wins.
+    let pool = [
+      ProbeEntry::new(0, 100, Duration::from_millis(5), Instant::now()),
+      ProbeEntry::new(1, 50, Duration::from_millis(20), Instant::now()),
+    ];
     let (pick, part) = select_by_hcl(&pool, 1.0);
     assert_eq!(&pool[0], pick);
-    // q_rif = 1.0 → boundary index points to the highest-RIF probe (p1.rif=100),
-    // so threshold = 100. No probe has rif > 100, so cold_pool = both.
-    // Cold pick by min latency = p1 (5ms < 20ms) → Cold.
     assert_eq!(part, Partition::Cold);
   }
 
