@@ -10,8 +10,8 @@ struct ProbeInputs {
   replica_b: Vec<u32>,
   rif_a: Vec<u32>,
   rif_b: Vec<u32>,
-  latency_a: Vec<u64>,
-  latency_b: Vec<u64>,
+  latency_a: Vec<f64>,
+  latency_b: Vec<f64>,
 }
 
 fn generate_inputs(iterations: u64) -> ProbeInputs {
@@ -28,8 +28,8 @@ fn generate_inputs(iterations: u64) -> ProbeInputs {
     replica_b.push(rng.random_range(0 .. 1024) as u32);
     rif_a.push(rng.random_range(0 .. 1000) as u32);
     rif_b.push(rng.random_range(0 .. 1000) as u32);
-    latency_a.push(rng.random_range(1 .. 200) as u64);
-    latency_b.push(rng.random_range(1 .. 200) as u64);
+    latency_a.push(rng.random_range(1.0 .. 200.0));
+    latency_b.push(rng.random_range(1.0 .. 200.0));
   }
 
   ProbeInputs {
@@ -60,13 +60,13 @@ fn exercise_probe_pool(iterations: u64, inputs: &ProbeInputs) {
     pool.push(ProbeEntry::new(
       replica_a,
       rif_a,
-      Duration::from_millis(latency_a),
+      latency_a,
       now,
     ));
     pool.push(ProbeEntry::new(
       replica_b,
       rif_b,
-      Duration::from_millis(latency_b),
+      latency_b,
       now + Duration::from_nanos(1),
     ));
 

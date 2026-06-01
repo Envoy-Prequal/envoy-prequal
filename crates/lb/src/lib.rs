@@ -2,7 +2,6 @@
 #![allow(unpredictable_function_pointer_comparisons, dead_code)]
 
 mod config;
-mod hcl;
 pub mod probe_pool;
 mod prober;
 

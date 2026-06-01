@@ -1,28 +1,26 @@
 // Public API has no in-tree callers yet; the selector lands in a later issue.
 #![allow(dead_code)]
 
-use crate::hcl::{select_by_hcl, select_by_inverse_hcl};
+// use crate::hcl::{select_by_hcl, select_by_inverse_hcl};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProbeEntry {
   pub replica_idx: u32,
   pub rif: u32,
-  pub latency: Duration,
+  pub latency_us: f64,
   pub received_at: Instant,
-  uses: u32,
-  budget: u32,
+  uses_left: u32,
 }
 
 impl ProbeEntry {
-  pub fn new(replica_idx: u32, rif: u32, latency: Duration, received_at: Instant) -> Self {
+  pub fn new(replica_idx: u32, rif: u32, latency_us: f64, received_at: Instant) -> Self {
     Self {
       replica_idx,
       rif,
-      latency,
+      latency_us,
       received_at,
-      uses: 0,
-      budget: 0,
+      uses_left: 0,
     }
   }
 }
@@ -97,8 +95,7 @@ impl ProbePool {
       .position(|p| p.replica_idx == e.replica_idx)
     {
       if self.entries[pos].received_at < e.received_at {
-        e.uses = 0;
-        e.budget = self.next_budget();
+        e.uses_left = self.next_budget();
         self.entries[pos] = e;
       }
       return;
@@ -108,8 +105,7 @@ impl ProbePool {
       self.remove_oldest();
     }
 
-    e.uses = 0;
-    e.budget = self.next_budget();
+    e.uses_left = self.next_budget();
     self.entries.push(e);
   }
 
@@ -121,19 +117,13 @@ impl ProbePool {
   /// exists in the pool.
   ///
   /// Prequal eviction mechanism II.
-  fn mark_used(&mut self, replica_idx: u32) {
-    if let Some(pos) = self
-      .entries
-      .iter()
-      .position(|p| p.replica_idx == replica_idx)
-    {
-      let entry = &mut self.entries[pos];
-      entry.uses += 1;
-      entry.rif += 1;
+  fn mark_used(&mut self, pos: usize) {
+    let entry = &mut self.entries[pos];
+    entry.uses_left -= 1;
+    entry.rif += 1;
 
-      if entry.uses >= entry.budget {
-        self.entries.swap_remove(pos);
-      }
+    if entry.uses_left <= 0 {
+      self.entries.swap_remove(pos);
     }
   }
 
@@ -149,8 +139,9 @@ impl ProbePool {
       return None;
     }
 
-    let selected_replica_idx = select_by_hcl(&self.entries, self.q_rif).replica_idx;
-    self.mark_used(selected_replica_idx);
+    let pos = self.select_by_hcl(self.q_rif);
+    let selected_replica_idx = self.entries[pos].replica_idx;
+    self.mark_used(pos);
     self.evict_per_query();
     Some(selected_replica_idx)
   }
@@ -243,14 +234,62 @@ impl ProbePool {
       return;
     }
 
-    let worst_replica_idx = select_by_inverse_hcl(&self.entries, self.q_rif).replica_idx;
+    let pos = self.select_by_inverse_hcl(self.q_rif);
+    self.entries.swap_remove(pos);
+  }
 
-    if let Some(pos) = self
-      .entries
-      .iter()
-      .position(|p| p.replica_idx == worst_replica_idx)
-    {
-      self.entries.swap_remove(pos);
+  fn get_hot_cold(&mut self, q_rif: f32) -> usize {
+    if self.entries.is_empty() {
+      return 0;
+    }
+    // "classify pool elements as hot if their RIF exceeds a specified
+    // quantile (QRIF) of the estimated distribution, otherwise cold."
+    self.entries.sort_unstable_by_key(|a| a.rif);
+    let boundary_index: usize = (self.entries.len() as f32 * q_rif).floor() as usize;
+    boundary_index
+  }
+
+  fn select_by_hcl(&mut self, q_rif: f32) -> usize {
+    // "QRIF ∈ [0.6, 0.9] is a good choice", 0 is RIF-only control
+    if self.entries.is_empty() {
+      panic!("select_by_hcl called with empty pool")
+    }
+    let boundary_index = self.get_hot_cold(q_rif);
+
+    // Assume pool is not empty
+    if boundary_index == 0 {
+      // "if all probes in the pool are hot, then the one with lowest RIF is chosen"
+      0
+    } else {
+      // "otherwise, the cold probe with the lowest latency is chosen.
+      self.entries[.. boundary_index]
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| a.latency_us.partial_cmp(&b.latency_us).unwrap())
+        .unwrap()
+        .0
+    }
+  }
+
+  fn select_by_inverse_hcl(&mut self, q_rif: f32) -> usize {
+    // Always select the worst probe
+    if self.entries.is_empty() {
+      panic!("select_by_inverse_hcl called with empty pool")
+    }
+    let boundary_index = self.get_hot_cold(q_rif);
+
+    // Assume pool is not empty
+    if boundary_index < self.entries.len() {
+      // If there are hot probes, we want to evict the worst hot probe (highest RIF)
+      self.entries.len() - 1
+    } else {
+      // If no hot probes, we evict the worst cold probe (highest latency)
+      self.entries[.. boundary_index]
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.latency_us.partial_cmp(&b.latency_us).unwrap())
+        .unwrap()
+        .0
     }
   }
 }
@@ -260,7 +299,7 @@ mod tests {
   use super::*;
 
   fn entry(replica: u32, rif: u32, latency_ms: u64, at: Instant) -> ProbeEntry {
-    ProbeEntry::new(replica, rif, Duration::from_millis(latency_ms), at)
+    ProbeEntry::new(replica, rif, (latency_ms * 1000) as f64, at)
   }
 
   fn pool(max_size: usize, b_reuse: f32, r_remove: f32) -> ProbePool {
@@ -279,8 +318,9 @@ mod tests {
     let t = Instant::now();
     p.push(entry(1, 100, 20, t)); // hot
     p.push(entry(2, 50, 20, t)); // cold
-    assert_eq!(p.select_replica(t), Some(2)); // selects cold by lowest latency (tied here, but it's
-                                              // the only cold)
+
+    // selects cold by lowest latency (tied here, but it's the only cold)
+    assert_eq!(p.select_replica(t), Some(2));
   }
 
   #[test]
@@ -393,5 +433,25 @@ mod tests {
     assert_eq!(p.iter().next().unwrap().rif, 6); // self-send compensation
     p.select_replica(t + Duration::from_millis(2));
     assert!(p.is_empty()); // budget=2 reached
+  }
+
+  #[test]
+  fn basic_hcl_hot_test() {
+    let mut p = pool(4, 1.0, 0.0); // max_age = 100ms
+    let t = Instant::now();
+    p.push(entry(0, 100, 20, t));
+    p.push(entry(1, 50, 20, t));
+    let selected = p.select_by_hcl(0.5);
+    assert_eq!(1, p.entries[selected].replica_idx);
+  }
+
+  #[test]
+  fn basic_hcl_cold_test() {
+    let mut p = pool(4, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(entry(0, 100, 5, t));
+    p.push(entry(1, 50, 20, t));
+    let selected = p.select_by_hcl(1.0);
+    assert_eq!(0, p.entries[selected].replica_idx);
   }
 }

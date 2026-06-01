@@ -116,7 +116,7 @@ async fn send_probes_and_update_pool(
       let entry = ProbeEntry::new(
         probe_result.replica.index as u32,
         probe_result.rif as u32,
-        Duration::from_micros(probe_result.latency_us as u64),
+        probe_result.latency_us,
         Instant::now(),
       );
 
