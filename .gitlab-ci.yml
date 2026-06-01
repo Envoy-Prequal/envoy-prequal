@@ -1,5 +1,6 @@
 stages:
   - static_checks
+  - security
   - tests
   - bench
 
@@ -47,6 +48,22 @@ clippy_check:
     - rustup component add clippy
     - cargo clippy --all-targets --all-features
 
+cargo_security_audit:
+  image: rust:latest
+  stage: security
+  extends: .rust_cache
+  script:
+    - cargo install cargo-audit
+    - cargo audit
+
+python_security_audit:
+  image: python:slim-bookworm
+  stage: security
+  extends: .pip_cache
+  script:
+    - pip install pip-audit
+    - pip-audit
+
 rustfmt_check:
   image: rust:latest
   stage: static_checks
@@ -74,7 +91,7 @@ typescript_check:
 
 npm_security_audit:
   image: node:jod-alpine
-  stage: static_checks
+  stage: security
   extends: .npm_cache
   script:
     - cd service
