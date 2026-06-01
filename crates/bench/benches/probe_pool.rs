@@ -1,4 +1,4 @@
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use prequal::probe_pool::{ProbeEntry, ProbePool};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
