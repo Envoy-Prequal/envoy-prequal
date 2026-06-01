@@ -246,8 +246,11 @@ impl ProbePool {
     // quantile (QRIF) of the estimated distribution, otherwise cold."
     self.entries.sort_unstable_by_key(|a| a.rif);
     let mut boundary_index: usize = (self.entries.len() as f32 * q_rif).floor() as usize;
-    while boundary_index + 1 < self.entries.len()
-      && self.entries[boundary_index].rif == self.entries[boundary_index + 1].rif
+    if boundary_index == 0 {
+      return 0;
+    }
+    while boundary_index < self.entries.len()
+      && self.entries[boundary_index].rif == self.entries[boundary_index - 1].rif
     {
       boundary_index += 1;
     }
@@ -413,6 +416,7 @@ mod tests {
     p.push(entry(3, 0, 200, t + Duration::from_millis(2))); // max latency
 
     p.evict_per_query(); // oldest = 1
+    assert_eq!(2, p.get_hot_cold(0.75));
     p.evict_per_query(); // cold worst = 3
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r, vec![2]);
