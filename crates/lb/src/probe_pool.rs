@@ -122,7 +122,7 @@ impl ProbePool {
     entry.uses_left -= 1;
     entry.rif += 1;
 
-    if entry.uses_left <= 0 {
+    if entry.uses_left == 0 {
       self.entries.swap_remove(pos);
     }
   }
