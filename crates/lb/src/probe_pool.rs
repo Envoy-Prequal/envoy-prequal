@@ -245,7 +245,12 @@ impl ProbePool {
     // "classify pool elements as hot if their RIF exceeds a specified
     // quantile (QRIF) of the estimated distribution, otherwise cold."
     self.entries.sort_unstable_by_key(|a| a.rif);
-    let boundary_index: usize = (self.entries.len() as f32 * q_rif).floor() as usize;
+    let mut boundary_index: usize = (self.entries.len() as f32 * q_rif).floor() as usize;
+    while boundary_index + 1 < self.entries.len()
+      && self.entries[boundary_index].rif == self.entries[boundary_index + 1].rif
+    {
+      boundary_index += 1;
+    }
     boundary_index
   }
 
