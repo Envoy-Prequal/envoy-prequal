@@ -78,6 +78,9 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Run benchmark and save results")
     parser.add_argument("--policy", default="prequal", help="policy name")
     parser.add_argument("--profile", default="realistic", help="profile name")
+    parser.add_argument(
+        "--extensive", action="store_true", help="run for 10m with much higher load"
+    )
     return parser.parse_args()
 
 
@@ -177,6 +180,32 @@ def generate_config(out_dir, policy):
 
 def main():
     args = parse_args()
+
+    if args.extensive:
+        os.environ["NIGHTHAWK_DURATION"] = "600"
+        os.environ["NIGHTHAWK_RPS"] = "1000"
+        os.environ["NIGHTHAWK_CONCURRENCY"] = "8"
+        os.environ["NIGHTHAWK_CONNECTIONS"] = "40"
+
+        os.environ["FAST_HASH"] = "450000"
+        os.environ["FAST_HASH_SD"] = "90000"
+        os.environ["FAST_RAM"] = "450"
+        os.environ["FAST_RAM_SD"] = "90"
+        os.environ["FAST_IO"] = "45"
+        os.environ["FAST_IO_SD"] = "15"
+        os.environ["MEDIUM_HASH"] = "3000000"
+        os.environ["MEDIUM_HASH_SD"] = "600000"
+        os.environ["MEDIUM_RAM"] = "15000"
+        os.environ["MEDIUM_RAM_SD"] = "3000"
+        os.environ["MEDIUM_IO"] = "1500"
+        os.environ["MEDIUM_IO_SD"] = "300"
+        os.environ["SLOW_HASH"] = "15000000"
+        os.environ["SLOW_HASH_SD"] = "3000000"
+        os.environ["SLOW_RAM"] = "3000"
+        os.environ["SLOW_RAM_SD"] = "600"
+        os.environ["SLOW_IO"] = "300"
+        os.environ["SLOW_IO_SD"] = "60"
+
     timestamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
     out_dir = RESULTS / f"{args.policy}-{args.profile}-{timestamp}"
     out_dir.mkdir(parents=True, exist_ok=True)

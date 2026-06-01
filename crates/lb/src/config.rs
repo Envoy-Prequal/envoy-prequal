@@ -9,9 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const DEFAULT_Q_RIF: f32 = 0.75;
-const DEFAULT_PROBE_RATE: f32 = 1.0;
+const DEFAULT_PROBE_RATE: f32 = 2.0;
 const DEFAULT_POOL_SIZE: u32 = 16;
-const DEFAULT_MAX_AGE_MS: u32 = 500;
+const DEFAULT_MAX_AGE_MS: u32 = 100;
 const DEFAULT_B_REUSE: f32 = 2.0;
 const DEFAULT_R_REMOVE: f32 = 0.5;
 
@@ -92,8 +92,12 @@ mod tests {
   #[test]
   fn missing_file_uses_defaults() {
     let c = load_from(Path::new("/nonexistent/path"));
-    assert_eq!(c.effective_q_rif(), 0.75);
-    assert_eq!(c.effective_pool_size(), 16);
+    assert_eq!(c.effective_q_rif(), DEFAULT_Q_RIF);
+    assert_eq!(c.effective_probe_rate(), DEFAULT_PROBE_RATE as f64);
+    assert_eq!(c.effective_pool_size(), DEFAULT_POOL_SIZE as usize);
+    assert_eq!(c.effective_max_age_ms(), DEFAULT_MAX_AGE_MS as u64);
+    assert_eq!(c.effective_b_reuse(), DEFAULT_B_REUSE);
+    assert_eq!(c.effective_r_remove(), DEFAULT_R_REMOVE);
   }
 
   #[test]
@@ -102,7 +106,7 @@ mod tests {
     let c = load_from(&p);
     assert!((c.effective_q_rif() - 0.9).abs() < 1e-6);
     assert_eq!(c.effective_pool_size(), 32);
-    assert_eq!(c.effective_max_age_ms(), 500); // default
+    assert_eq!(c.effective_max_age_ms(), DEFAULT_MAX_AGE_MS as u64); // default
     let _ = fs::remove_file(&p);
   }
 
@@ -119,7 +123,7 @@ mod tests {
     let p = write_tmp("unknown", r#"{"q_rif":0.9,"unknown_field":true}"#);
     let c = load_from(&p);
     // deny_unknown_fields → parse fails → defaults
-    assert_eq!(c.effective_q_rif(), 0.75);
+    assert_eq!(c.effective_q_rif(), DEFAULT_Q_RIF);
     let _ = fs::remove_file(&p);
   }
 }
