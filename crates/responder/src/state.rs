@@ -80,7 +80,10 @@ impl State {
   fn on_job_complete(&self, arrival_rif: u32, started: Instant) {
     self.dec_rif();
     let now = Instant::now();
-    let latency_us = now.saturating_duration_since(started).as_micros().min(u32::MAX as u128) as u32;
+    let latency_us = now
+      .saturating_duration_since(started)
+      .as_micros()
+      .min(u32::MAX as u128) as u32;
     record_sample(&self.ring, arrival_rif, latency_us, now);
   }
 

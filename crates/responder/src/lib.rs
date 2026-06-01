@@ -2,9 +2,11 @@
 
 mod state;
 
-use envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_on_http_filter_request_headers_status as HeadersStatus;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use std::time::Instant;
+
+/// Short alias for the SDK ABI's verbose request-headers status enum.
+type HeadersStatus = abi::envoy_dynamic_module_type_on_http_filter_request_headers_status;
 
 /// True iff request header `name` is present and its bytes equal `want`.
 fn header_eq<EHF: EnvoyHttpFilter>(envoy: &EHF, name: &str, want: &[u8]) -> bool {
