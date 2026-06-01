@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::probe_pool::{ProbeEntry, ProbePool};
 use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
 use prequal_common::ProbePayload;
@@ -21,7 +19,7 @@ static PROBER_RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
 
 static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
   Client::builder()
-    .timeout(Duration::from_millis(100))
+    .timeout(Duration::from_millis(3))
     .build()
     .unwrap()
 });

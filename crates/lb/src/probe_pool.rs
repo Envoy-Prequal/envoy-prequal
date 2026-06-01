@@ -1,7 +1,3 @@
-// Public API has no in-tree callers yet; the selector lands in a later issue.
-#![allow(dead_code)]
-
-// use crate::hcl::{select_by_hcl, select_by_inverse_hcl};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,9 +49,9 @@ pub struct ProbePool {
   max_size: usize,
   max_age: Duration,
   b_reuse: f32,
-  b_reuse_acc: f32,
+  b_reuse_remainder: f32,
   r_remove: f32,
-  r_remove_acc: f32,
+  r_remove_remainder: f32,
   q_rif: f32,
   next_eviction_rule: EvictionRule,
   lower_bound_received_at: Instant,
@@ -73,9 +69,9 @@ impl ProbePool {
       max_size,
       max_age,
       b_reuse,
-      b_reuse_acc: 0.0,
+      b_reuse_remainder: 0.0,
       r_remove,
-      r_remove_acc: 0.0,
+      r_remove_remainder: 0.0,
       q_rif,
       next_eviction_rule: EvictionRule::Oldest,
       lower_bound_received_at: Instant::now(),
@@ -163,18 +159,18 @@ impl ProbePool {
   }
 
   fn next_budget(&mut self) -> u32 {
-    let budget = self.b_reuse + self.b_reuse_acc;
+    let budget = self.b_reuse + self.b_reuse_remainder;
     let floor = budget.floor();
-    self.b_reuse_acc = budget - floor;
+    self.b_reuse_remainder = budget - floor;
     floor as u32
   }
 
   /// Compute the next number of probes to evict.
   /// Uses dithering for fractional rates
   fn next_remove_count(&mut self) -> u32 {
-    let count = self.r_remove + self.r_remove_acc;
+    let count = self.r_remove + self.r_remove_remainder;
     let floor = count.floor();
-    self.r_remove_acc = count - floor;
+    self.r_remove_remainder = count - floor;
     floor as u32
   }
 
@@ -212,6 +208,7 @@ impl ProbePool {
       .min_by_key(|(_, p)| p.received_at)
       .map(|(i, _)| i)
     {
+      self.lower_bound_received_at = self.entries[pos].received_at;
       self.entries.swap_remove(pos);
     }
   }

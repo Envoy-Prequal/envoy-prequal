@@ -1,5 +1,5 @@
-// allow dead code for now because of prober state, but it's not actually fully wired up yet
-#![allow(unpredictable_function_pointer_comparisons, dead_code)]
+// Needed for declare_load_balancer_init_functions
+#![allow(unpredictable_function_pointer_comparisons)]
 
 mod config;
 pub mod probe_pool;
