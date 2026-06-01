@@ -88,7 +88,7 @@ black_check:
   script:
     - pip install black
     - python -m black --check $PWD
-  
+
 cargo_test:
   image: rust:latest
   stage: tests
@@ -97,6 +97,13 @@ cargo_test:
     - apt-get update
     - apt-get -y install clang
     - cargo test --workspace
+
+inclusive_language_check:
+  image: homebrew/brew:master
+  stage: static_checks
+  script:
+    - brew install get-woke/tap/woke
+    - woke .
 
 run_bench:
   image: python:slim-bookworm
