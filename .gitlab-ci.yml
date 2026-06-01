@@ -61,6 +61,7 @@ python_security_audit:
   stage: security
   extends: .pip_cache
   script:
+    - pip install -U pip
     - pip install pip-audit
     - pip-audit
 
@@ -77,6 +78,7 @@ pylint_check:
   stage: static_checks
   extends: .pip_cache
   script:
+    - pip install -U pip
     - pip install pylint
     - python -m pylint $PWD
 
@@ -103,6 +105,7 @@ black_check:
   stage: static_checks
   extends: .pip_cache
   script:
+    - pip install -U pip
     - pip install black
     - python -m black --check $PWD
 
