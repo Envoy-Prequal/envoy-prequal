@@ -366,7 +366,7 @@ mod tests {
   fn b_reuse_below_one_clamps_to_one() {
     let mut p = pool(4, 0.3, 0.0); // would panic without clamp
     p.push(entry(1, 0, 0, Instant::now()));
-    p.mark_used(1);
+    p.mark_used(0);
     assert!(p.is_empty()); // budget = 1, evicts on first use
   }
 
@@ -375,11 +375,11 @@ mod tests {
     let mut p = pool(4, 2.0, 0.0);
     p.push(entry(1, 5, 10, Instant::now()));
 
-    p.mark_used(1);
+    p.mark_used(0);
     assert_eq!(p.len(), 1);
     assert_eq!(p.iter().next().unwrap().rif, 6);
 
-    p.mark_used(1);
+    p.mark_used(0);
     assert!(p.is_empty());
   }
 
