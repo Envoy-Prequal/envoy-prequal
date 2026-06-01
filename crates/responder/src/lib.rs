@@ -2,8 +2,16 @@
 
 mod state;
 
+use envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_on_http_filter_request_headers_status as HeadersStatus;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use std::time::Instant;
+
+/// True iff request header `name` is present and its bytes equal `want`.
+fn header_eq<EHF: EnvoyHttpFilter>(envoy: &EHF, name: &str, want: &[u8]) -> bool {
+  envoy
+    .get_request_header_value(name)
+    .is_some_and(|b| b.as_slice() == want)
+}
 
 /// Called once at module load. No initialization needed beyond Envoy's own setup.
 fn program_init() -> bool {
@@ -102,30 +110,20 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
   ///   a 405.
   /// - All other paths: records arrival (incrementing RIF), snapshots the start time, and returns
   ///   `Continue` to proxy the request upstream.
-  fn on_request_headers(
-    &mut self,
-    envoy_filter: &mut EHF,
-    _end_of_stream: bool,
-  ) -> abi::envoy_dynamic_module_type_on_http_filter_request_headers_status {
-    let path_buf = envoy_filter.get_request_header_value(":path");
-    let is_probe = path_buf
-      .as_ref()
-      .map(|b| b.as_slice() == b"/probe")
-      .unwrap_or(false);
+  fn on_request_headers(&mut self, envoy_filter: &mut EHF, _end_of_stream: bool) -> HeadersStatus {
+    let is_probe = header_eq(envoy_filter, ":path", b"/probe");
 
     if !is_probe {
       self.started = Some(Instant::now());
       self.arrival_rif = state::on_job_arrival();
       let _ = envoy_filter.set_gauge(self.rif, state::current_rif() as u64);
-      return abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue;
+      return HeadersStatus::Continue;
     }
 
     self.is_probe = true;
 
-    let method_ok = envoy_filter
-      .get_request_header_value(":method")
-      .map(|b| b.as_slice() == b"GET")
-      .unwrap_or(false);
+    let method_ok = header_eq(envoy_filter, ":method", b"GET");
+
     if !method_ok {
       envoy_filter.send_response(
         405,
@@ -133,13 +131,15 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
         Some(br#"{"error":"method"}"#),
         None,
       );
-      return abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::StopIteration;
+      return HeadersStatus::StopIteration;
     }
 
     let t0 = Instant::now();
     let payload = state::probe_response();
+    // serde_json::to_vec on ProbePayload (two u32 fields) is infallible; the
+    // fallback only satisfies the Result type and never executes in practice.
     let body =
-      serde_json::to_vec(&payload).unwrap_or_else(|_| b"{\"rif\":0,\"latency_us\":0}".to_vec());
+      serde_json::to_vec(&payload).unwrap_or_else(|_| br#"{"rif":0,"latency_us":0}"#.to_vec());
 
     envoy_filter.send_response(
       200,
@@ -155,7 +155,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
     let _ = envoy_filter.record_histogram_value(self.probe_handle_us, handle_us);
     let _ = envoy_filter.increment_counter(self.probes, 1);
 
-    abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::StopIteration
+    HeadersStatus::StopIteration
   }
 
   /// Called when the full request/response cycle finishes normally.
@@ -235,10 +235,7 @@ mod tests {
       .returning(|_, _| Ok(()));
 
     let status = filter.on_request_headers(&mut envoy, false);
-    assert_eq!(
-      status,
-      abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::StopIteration
-    );
+    assert_eq!(status, HeadersStatus::StopIteration);
     assert!(filter.is_probe);
   }
 
@@ -269,10 +266,7 @@ mod tests {
     envoy.expect_increment_counter().times(0);
 
     let status = filter.on_request_headers(&mut envoy, false);
-    assert_eq!(
-      status,
-      abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::StopIteration
-    );
+    assert_eq!(status, HeadersStatus::StopIteration);
     assert!(filter.is_probe);
   }
 
@@ -295,10 +289,7 @@ mod tests {
       .returning(|_, _| Ok(()));
 
     let status = filter.on_request_headers(&mut envoy, false);
-    assert_eq!(
-      status,
-      abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue
-    );
+    assert_eq!(status, HeadersStatus::Continue);
     filter.on_stream_complete(&mut envoy);
     assert!(filter.started.is_none());
   }

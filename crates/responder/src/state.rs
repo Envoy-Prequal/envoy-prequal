@@ -188,6 +188,23 @@ pub fn probe_response() -> ProbePayload {
   compute_probe(&s.ring, s.current_rif(), Instant::now())
 }
 
+/// Push every in-window latency from `bucket` into `out`.
+///
+/// Holds the bucket's read lock only while copying; stale entries (older than
+/// [`WINDOW`]) are skipped, not evicted — eviction is the writer's job.
+fn collect_fresh<A: smallvec::Array<Item = u32>>(
+  bucket: &RwLock<VecDeque<Sample>>,
+  now: Instant,
+  out: &mut SmallVec<A>,
+) {
+  let guard = bucket.read();
+  for sample in guard.iter() {
+    if now.duration_since(sample.finished_at) <= WINDOW {
+      out.push(sample.latency_us);
+    }
+  }
+}
+
 /// Computes a probe payload from `r` for in-flight count `cur` as of `now`.
 ///
 /// Read-only: probes never mutate buckets, and stale entries are skipped in the
@@ -202,12 +219,7 @@ fn compute_probe(ring: &Ring, rif: u32, now: Instant) -> ProbePayload {
   let mut bucket_samples: SmallVec<[u32; 32]> = SmallVec::new();
   for i in rif_lo ..= rif_hi {
     if let Some(bucket) = ring.get(i as usize) {
-      let guard = bucket.read();
-      for sample in guard.iter() {
-        if now.duration_since(sample.finished_at) <= WINDOW {
-          bucket_samples.push(sample.latency_us);
-        }
-      }
+      collect_fresh(bucket, now, &mut bucket_samples);
     }
   }
 
@@ -218,12 +230,7 @@ fn compute_probe(ring: &Ring, rif: u32, now: Instant) -> ProbePayload {
     // of every in-window sample. Rare path; walks all buckets.
     let mut all_samples: SmallVec<[u32; 64]> = SmallVec::new();
     for (_, bucket) in ring.iter() {
-      let guard = bucket.read();
-      for sample in guard.iter() {
-        if now.duration_since(sample.finished_at) <= WINDOW {
-          all_samples.push(sample.latency_us);
-        }
-      }
+      collect_fresh(bucket, now, &mut all_samples);
     }
     if all_samples.is_empty() {
       0
