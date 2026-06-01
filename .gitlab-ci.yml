@@ -112,7 +112,7 @@ run_bench:
         --fail \
         --silent \
         --show-error \
-        --max-time 600 \
+        --max-time 1800 \
         -X POST "https://basmens.nl/bench" \
         -H "Content-Type: application/json" \
         -d '{"commitSha":"'"$CI_COMMIT_SHA"'"}' \
