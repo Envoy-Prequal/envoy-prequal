@@ -9,3 +9,13 @@ datasources:
     uid: prometheus
     jsonData:
       timeInterval: "1s"
+
+  - name: Tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    uid: tempo
+    jsonData:
+      # Jump from a span to the matching Prometheus metrics (one observability story).
+      tracesToMetrics:
+        datasourceUid: prometheus

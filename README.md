@@ -29,6 +29,8 @@ LB prober → sidecar:8080/probe  (HTTP/2 h2c)
 | `:8080` | Sidecar probe listener (HTTP/2 h2c, `GET /probe`) |
 | `:3000` | Sidecar data listener → service; also Grafana UI |
 | `:3001` | service, internal only |
+| `:3200` | Tempo query API (Grafana Tempo datasource) |
+| `:4317` / `:4318` | OTel Collector OTLP ingest (gRPC / HTTP) |
 
 ### Probe wire format
 
@@ -95,6 +97,20 @@ Envoy admin / stats: `http://localhost:9901`.
 | `max_age_ms` | integer | `100` | Max age of a pool entry in milliseconds |
 | `b_reuse` | float | `2.0` | Per-probe reuse budget |
 | `r_remove` | float | `0.5` | Per-query eviction rate |
+| `tracing_enabled` | bool | `false` | Emit a `prequal.choose_host` decision span per request via OTLP/HTTP (off by default — protects the N6 baseline) |
+
+### Tracing
+
+Per-request tracing complements the aggregate Prometheus metrics: it lets you open a single slow request and see exactly which backend the LB chose and *why*. The backbone (Tempo + OpenTelemetry Collector) starts with the `grafana` profile, so `bench/run.py` brings it up automatically.
+
+- **Envoy** (ingress + backend sidecars) emits spans over OTLP/gRPC to the collector, which **tail-samples** them — keeps slow (`>50 ms`) and error traces plus a 5% baseline — into **Tempo**.
+- The **LB** exports a `prequal.choose_host` span over OTLP/HTTP carrying the decision: rule (`hcl` / `random_fallback`), hot/cold class, chosen replica + its probe-reported RIF/latency, and pool occupancy. **Off by default**; enable with `"tracing_enabled": true` in `envoy/prequal.json` and restart envoy.
+
+The LB span is a *separate* trace (the LB SDK can't read Envoy's trace id), so it is **correlated by `x-request-id`**: find the slow request in its Envoy trace, copy the `x_request_id` attribute, and search Tempo for the `prequal-lb` span with the same id. The LB-span pipeline is **not** sampled, so every decision span survives. Export endpoint is `OTEL_EXPORTER_OTLP_ENDPOINT` (default `http://otel-collector:4318`).
+
+View traces in Grafana → **Explore** → **Tempo** (`http://localhost:3000`).
+
+For a clean **N6** overhead baseline, `python bench/run.py --no-tracing` omits the Envoy tracer from the generated config; combine with `tracing_enabled` to measure three states (no tracer / Envoy-only / Envoy + LB span).
 
 ## Benchmark
 

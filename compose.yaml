@@ -107,6 +107,7 @@ services:
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
+      - tempo
 
   # cAdvisor — per-container CPU/memory metrics. Reads the Docker daemon
   # directly. Works fully on Linux; on Docker Desktop for macOS it can't
@@ -128,6 +129,30 @@ services:
     command:
       - --port=8080
       - --housekeeping_interval=5s
+
+  # ── tracing (Tempo + OTel Collector) ────────────────────────────────────────
+  # Started with the grafana profile, so bench/run.py picks them up automatically.
+
+  tempo:
+    image: grafana/tempo:2.6.1
+    profiles: ["grafana"]
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    ports:
+      - "3200:3200"
+    volumes:
+      - ./monitoring/tempo.yaml:/etc/tempo/tempo.yaml:ro
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.115.1
+    profiles: ["grafana"]
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+    volumes:
+      - ./monitoring/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    depends_on:
+      - tempo
 
   # ── backend workloads ──────────────────────────────────────────────────────
   # Each backend pod = single container running envoy (sidecar :3000 data, :8080

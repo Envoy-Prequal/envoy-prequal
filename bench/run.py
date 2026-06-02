@@ -73,11 +73,39 @@ HTTP_FILTERS = {
     """,
 }
 
+# Envoy OTel tracer for the ingress HCM. always-on sampling (random_sampling 100)
+# — the collector's tail sampler does the real filtering, so Envoy must emit every
+# span. custom_tags copies x-request-id onto the span so the LB's separately
+# exported prequal.choose_host span can be correlated to it. Substituted into the
+# ###TRACING### slot; omitted by --no-tracing for the N6 "no tracer" baseline.
+TRACING = """
+                tracing:
+                  random_sampling:
+                    value: 100
+                  custom_tags:
+                    - tag: x_request_id
+                      request_header:
+                        name: x-request-id
+                  provider:
+                    name: envoy.tracers.opentelemetry
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.config.trace.v3.OpenTelemetryConfig
+                      grpc_service:
+                        envoy_grpc:
+                          cluster_name: otel-collector
+                        timeout: 1s
+                      service_name: ingress"""
+
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Run benchmark and save results")
     parser.add_argument("--policy", default="prequal", help="policy name")
     parser.add_argument("--profile", default="realistic", help="profile name")
+    parser.add_argument(
+        "--no-tracing",
+        action="store_true",
+        help="omit the Envoy OTel tracer from the generated config (N6 baseline)",
+    )
     return parser.parse_args()
 
 
@@ -167,10 +195,12 @@ def summarize(nighthawk):
     return {"counters": counters, "statistics": stats}
 
 
-def generate_config(out_dir, policy):
+def generate_config(out_dir, policy, tracing=True):
     template = (BENCH / "envoy.tmpl.yaml").read_text()
-    config = template.replace("###LOAD_BALANCING_POLICY###", POLICIES[policy]).replace(
-        "###HTTP_FILTER###", HTTP_FILTERS.get(policy, "")
+    config = (
+        template.replace("###LOAD_BALANCING_POLICY###", POLICIES[policy])
+        .replace("###HTTP_FILTER###", HTTP_FILTERS.get(policy, ""))
+        .replace("###TRACING###", TRACING if tracing else "")
     )
     (out_dir / "envoy.yaml").write_text(config)
 
