@@ -27,14 +27,12 @@ static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// Per-load-balancer prober state: the dither carry that turns a fractional
-/// `probe_rate` into a whole probe count across calls.
+/// Keeps track of the per-thread state for the prober
 pub struct ProberState {
   probe_rate_remainder: f64,
 }
 
-/// Shared resources passed to `send_probes`. All fields are `Arc`-wrapped and
-/// cheap to clone across the thread boundary.
+/// Arc-wrapped resources passed to `send_probes`, cheap to clone across threads.
 pub struct ProberContext {
   pub probe_pool: Arc<Mutex<ProbePool>>,
   pub envoy_lb_config: Arc<dyn EnvoyLbConfig>,
@@ -61,17 +59,10 @@ struct ProbeResult {
   rif: usize,
   latency_us: f64,
   replica: Replica,
+  rtt_us: u64, // prober-observed round trip, distinct from the responder's latency_us
 }
 
-/// What `send_probe` produces on success: the decoded payload from the
-/// responder, plus the round-trip time the prober actually observed (used as
-/// the `probe_latency_us` histogram value).
-struct ProbeOutcome {
-  result: ProbeResult,
-  rtt_us: u64,
-}
-
-/// Uses a separate thread to send probes to replicas
+/// Uses a seperate thread to send probes to replicas
 pub fn send_probes(
   envoy_lb: &dyn EnvoyLoadBalancer,
   prober_state: &mut ProberState,
@@ -104,14 +95,10 @@ pub fn send_probes(
     })
     .collect::<Vec<Replica>>();
 
-  // Count probes actually dispatched (post-filter), not the raw probe_amount —
-  // address lookup may have dropped entries.
-  if let Err(_err) = ctx
+  // Count probes actually dispatched (post-filter); best-effort.
+  let _ = ctx
     .envoy_lb_config
-    .increment_counter(ctx.stats.probe.sent, replica_ips.len() as u64)
-  {
-    // Counter updates are best-effort.
-  }
+    .increment_counter(ctx.stats.probe.sent, replica_ips.len() as u64);
 
   let probe_pool = ctx.probe_pool.clone();
   let pending = ctx.pending.clone();
@@ -136,10 +123,9 @@ async fn send_probes_and_update_pool(
   probe_pool: Arc<Mutex<ProbePool>>,
   pending: PendingMetricsHandle,
 ) -> () {
-  // Carry `Replica` alongside the result so failures can be attributed to the
-  // backend whose probe failed (the reqwest::Error itself does not carry the
-  // address reliably across redirects/timeouts).
-  let mut probes = JoinSet::<(Replica, Result<ProbeOutcome, reqwest::Error>)>::new();
+  // Carry `Replica` with the result so a failure can be attributed to its
+  // backend (reqwest::Error does not reliably hold the address).
+  let mut probes = JoinSet::<(Replica, Result<ProbeResult, reqwest::Error>)>::new();
 
   for replica in replicas {
     probes.spawn(async move {
@@ -148,47 +134,51 @@ async fn send_probes_and_update_pool(
     });
   }
 
-  while let Some(join_result) = probes.join_next().await {
-    let (replica, probe_outcome) = match join_result {
-      Ok(v) => v,
-      Err(_) => continue, // task panic — extremely rare; nothing to attribute
+  while let Some(joined) = probes.join_next().await {
+    let Ok((replica, result)) = joined else {
+      continue; // task panic — nothing to attribute
     };
-
-    match probe_outcome {
-      Ok(outcome) => {
-        let entry = ProbeEntry::new(
-          outcome.result.replica.index as u32,
-          outcome.result.rif as u32,
-          Duration::from_micros(outcome.result.latency_us as u64),
-          Instant::now(),
-        );
-
-        let evicted = match probe_pool.lock() {
-          Ok(mut pool) => pool.push(entry),
-          Err(_) => false,
-        };
-
-        if let Ok(mut p) = pending.lock() {
-          *p.probes_ok.entry(replica.address.clone()).or_insert(0) += 1;
-          p.probe_latency_us.push(outcome.rtt_us);
-          if evicted {
-            p.evict_oldest_from_push += 1;
-          }
-        }
-      },
-      Err(e) => {
-        if let Ok(mut p) = pending.lock() {
-          if e.is_timeout() {
-            p.probes_timeout += 1;
-          }
-          *p.probes_failed.entry(replica.address.clone()).or_insert(0) += 1;
-        }
-      },
+    match result {
+      Ok(probe_result) => record_probe_success(replica, probe_result, &probe_pool, &pending),
+      Err(e) => record_probe_failure(replica, e, &pending),
     }
   }
 }
 
-async fn send_probe(replica: &Replica) -> Result<ProbeOutcome, reqwest::Error> {
+/// Push a successful probe into the pool and stage its metrics. A poisoned
+/// mutex means another thread panicked under lock, which is unrecoverable here.
+fn record_probe_success(
+  replica: Replica,
+  probe_result: ProbeResult,
+  probe_pool: &Arc<Mutex<ProbePool>>,
+  pending: &PendingMetricsHandle,
+) {
+  let entry = ProbeEntry::new(
+    probe_result.replica.index as u32,
+    probe_result.rif as u32,
+    Duration::from_micros(probe_result.latency_us as u64),
+    Instant::now(),
+  );
+  let evicted = probe_pool.lock().unwrap().push(entry);
+
+  let mut p = pending.lock().unwrap();
+  *p.probes_ok.entry(replica.address).or_insert(0) += 1;
+  p.probe_latency_us.push(probe_result.rtt_us);
+  if evicted {
+    p.evict_oldest_from_push += 1;
+  }
+}
+
+/// Stage failure metrics for a probe that errored or timed out.
+fn record_probe_failure(replica: Replica, e: reqwest::Error, pending: &PendingMetricsHandle) {
+  let mut p = pending.lock().unwrap();
+  if e.is_timeout() {
+    p.probes_timeout += 1;
+  }
+  *p.probes_failed.entry(replica.address).or_insert(0) += 1;
+}
+
+async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
   let url = format!("http://{}/probe", replica.address);
   let t0 = Instant::now();
   let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
@@ -196,12 +186,10 @@ async fn send_probe(replica: &Replica) -> Result<ProbeOutcome, reqwest::Error> {
 
   let payload: ProbePayload = response.json().await?;
 
-  Ok(ProbeOutcome {
-    result: ProbeResult {
-      rif: payload.rif as usize,
-      latency_us: payload.latency_us as f64,
-      replica: replica.clone(),
-    },
+  Ok(ProbeResult {
+    rif: payload.rif as usize,
+    latency_us: payload.latency_us as f64,
+    replica: replica.clone(),
     rtt_us,
   })
 }
@@ -210,6 +198,12 @@ async fn send_probe(replica: &Replica) -> Result<ProbeOutcome, reqwest::Error> {
 mod tests {
   use super::*;
   use std::collections::HashSet;
+
+  #[test]
+  fn test_prober_state_initialization() {
+    let state = ProberState::new();
+    assert_eq!(state.probe_rate_remainder, 0.0);
+  }
 
   #[test]
   fn test_pick_replicas_to_probe_within_bounds() {
