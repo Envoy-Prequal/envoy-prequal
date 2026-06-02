@@ -18,6 +18,14 @@ parking_lot = "0.12"
 smallvec = "1.13"
 boxcar = "0.2"
 
+# Tracing: pin all opentelemetry* crates to one matched release train (0.32) —
+# they move in lockstep and the SdkTracerProvider / BatchSpanProcessor API churns
+# across minor versions. http-proto + reqwest-blocking-client keeps the cdylib
+# tonic-free and lets the thread-based batch processor export without a tokio runtime.
+opentelemetry = "0.32"
+opentelemetry_sdk = "0.32"
+opentelemetry-otlp = { version = "0.32", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
+
 [profile.release]
 opt-level = 3
 lto = "thin"

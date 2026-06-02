@@ -259,6 +259,27 @@ impl ProbePool {
     rif_threshold(&self.entries, self.q_rif)
   }
 
+  /// `(hot, cold, rif_limit)` at the current `q_rif` boundary — hot probes have
+  /// `rif > threshold`. `(0, 0, 0)` on an empty pool. Shared by the pool gauges
+  /// and the decision span so both report the same partitioning.
+  pub fn partition_counts(&self) -> (u64, u64, u64) {
+    match self.rif_threshold() {
+      Some(t) => {
+        let (hot, cold) = self.entries.iter().fold((0u64, 0u64), |(h, c), e| {
+          if e.rif > t { (h + 1, c) } else { (h, c + 1) }
+        });
+        (hot, cold, t as u64)
+      },
+      None => (0, 0, 0),
+    }
+  }
+
+  /// The current probe entry for `replica_idx` (probe-reported RIF + latency),
+  /// or `None` if no probe is held for it (e.g. the random-fallback path).
+  pub fn entry_for(&self, replica_idx: u32) -> Option<&ProbeEntry> {
+    self.entries.iter().find(|e| e.replica_idx == replica_idx)
+  }
+
   fn remove_worst_hcl(&mut self) {
     if self.entries.is_empty() {
       return;
@@ -470,5 +491,31 @@ mod tests {
     p.push(entry(3, 30, 1, t));
     // sorted rifs = [10, 20, 30]; boundary = floor(2 * 0.75) = 1 → 20.
     assert_eq!(p.rif_threshold(), Some(20));
+  }
+
+  #[test]
+  fn partition_counts_splits_hot_and_cold() {
+    let mut p = pool(4, 1.0, 0.0); // q_rif = 0.75
+    let t = Instant::now();
+    p.push(entry(1, 10, 1, t));
+    p.push(entry(2, 20, 1, t));
+    p.push(entry(3, 30, 1, t));
+    // threshold = 20; hot (rif > 20) = {30} → 1, cold = {10, 20} → 2.
+    assert_eq!(p.partition_counts(), (1, 2, 20));
+  }
+
+  #[test]
+  fn partition_counts_empty_pool_is_zero() {
+    let p = pool(4, 1.0, 0.0);
+    assert_eq!(p.partition_counts(), (0, 0, 0));
+  }
+
+  #[test]
+  fn entry_for_returns_probe_or_none() {
+    let mut p = pool(4, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(entry(7, 10, 20, t));
+    assert_eq!(p.entry_for(7).map(|e| e.rif), Some(10));
+    assert!(p.entry_for(99).is_none());
   }
 }

@@ -1,0 +1,56 @@
+# OpenTelemetry Collector config for the Prequal tracing backbone.
+#
+# Two trace pipelines on purpose (see the tracing plan): Envoy's spans arrive on
+# OTLP/gRPC and are tail-sampled (keep slow + error traces plus a small baseline)
+# to bound storage; the LB's own short `prequal.choose_host` decision spans arrive
+# on OTLP/HTTP and bypass sampling entirely, so they always survive for the slow
+# requests we want to explain. The two correlate by the `x_request_id` attribute.
+receivers:
+  otlp/grpc:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+  otlp/http:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch: {}
+  # Holds each Envoy trace until decision_wait closes, then keeps it if ANY policy
+  # matches (policies are OR-ed). Adds a small delay before a trace is queryable.
+  tail_sampling:
+    decision_wait: 5s
+    num_traces: 50000
+    policies:
+      - name: keep-slow
+        type: latency
+        latency:
+          threshold_ms: 50
+      - name: keep-errors
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+      - name: baseline
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: 5
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    # Envoy ingress + sidecar spans: tail-sampled.
+    traces/envoy:
+      receivers: [otlp/grpc]
+      processors: [tail_sampling, batch]
+      exporters: [otlp/tempo]
+    # LB decision spans: keep all (they are tiny and must survive for slow reqs).
+    traces/lb:
+      receivers: [otlp/http]
+      processors: [batch]
+      exporters: [otlp/tempo]

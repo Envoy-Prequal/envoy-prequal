@@ -24,6 +24,9 @@ pub struct PrequalLbConfig {
   pub max_age_ms: Option<u32>,
   pub b_reuse: Option<f32>,
   pub r_remove: Option<f32>,
+  /// Emit a `prequal.choose_host` decision span per request via OTLP. Off by
+  /// default — protects the N6 benchmark baseline (the off path stays free).
+  pub tracing_enabled: Option<bool>,
 }
 
 impl PrequalLbConfig {
@@ -44,6 +47,9 @@ impl PrequalLbConfig {
   }
   pub fn effective_r_remove(&self) -> f32 {
     self.r_remove.unwrap_or(DEFAULT_R_REMOVE)
+  }
+  pub fn effective_tracing_enabled(&self) -> bool {
+    self.tracing_enabled.unwrap_or(false)
   }
 }
 

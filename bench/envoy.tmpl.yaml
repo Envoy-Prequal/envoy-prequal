@@ -11,6 +11,7 @@ static_resources:
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: ingress_http
+###TRACING###
                 route_config:
                   name: local_route
                   virtual_hosts:
@@ -45,6 +46,27 @@ static_resources:
                     socket_address:
                       address: service
                       port_value: 3000
+
+    # OTLP/gRPC sink for the OpenTelemetry tracer (HTTP/2). Unused when the
+    # tracer block is omitted (the --no-tracing N6 baseline).
+    - name: otel-collector
+      connect_timeout: 1s
+      type: STRICT_DNS
+      dns_lookup_family: V4_ONLY
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http2_protocol_options: {}
+      load_assignment:
+        cluster_name: otel-collector
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: otel-collector
+                      port_value: 4317
 
 admin:
   access_log_path: /tmp/envoy_admin_access.log

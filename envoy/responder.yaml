@@ -10,6 +10,21 @@ static_resources:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: data
                 codec_type: AUTO
+                # Continues the ingress trace via the propagated traceparent on the
+                # upstream leg → backend-sidecar span nests under the Envoy trace.
+                # Only the data listener is traced; probe traffic is left untraced.
+                tracing:
+                  random_sampling:
+                    value: 100
+                  provider:
+                    name: envoy.tracers.opentelemetry
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.config.trace.v3.OpenTelemetryConfig
+                      grpc_service:
+                        envoy_grpc:
+                          cluster_name: otel-collector
+                        timeout: 1s
+                      service_name: backend-sidecar
                 route_config:
                   virtual_hosts:
                     - name: local
@@ -69,6 +84,23 @@ static_resources:
               - endpoint:
                   address:
                     socket_address: { address: 127.0.0.1, port_value: 3001 }
+
+    - name: otel-collector
+      connect_timeout: 1s
+      type: STRICT_DNS
+      dns_lookup_family: V4_ONLY
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http2_protocol_options: {}
+      load_assignment:
+        cluster_name: otel-collector
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: otel-collector, port_value: 4317 }
 
 admin:
   address:

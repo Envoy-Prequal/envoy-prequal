@@ -5,16 +5,18 @@ mod hcl;
 mod metrics;
 mod probe_pool;
 mod prober;
+mod tracing;
 
 use crate::config::PrequalLbConfig as LbConfig;
 use crate::hcl::Partition;
 use crate::metrics::{LbStats, PendingMetrics, PendingMetricsHandle};
 use crate::prober::ProberState;
+use crate::tracing::{DecisionAttrs, DecisionTracer};
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use rand::RngExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 fn program_init() -> bool {
   true
@@ -31,6 +33,15 @@ fn new_lb_config(
   let lb_config = config::load();
   let stats = LbStats::register(&*envoy_lb_config)?;
 
+  // Built once here (not in new_load_balancer, which runs per Envoy worker
+  // thread → would spawn N exporters). Shared as an Arc into each worker LB.
+  // `None` keeps tracing fully off; a failed exporter init degrades to off.
+  let tracer = if lb_config.effective_tracing_enabled() {
+    DecisionTracer::init().map(Arc::new)
+  } else {
+    None
+  };
+
   Some(Box::new(PrequalLbConfig {
     envoy_lb_config,
     probe_pool: Arc::new(Mutex::new(probe_pool::ProbePool::new(
@@ -42,6 +53,7 @@ fn new_lb_config(
     ))),
     stats,
     pending: Arc::new(Mutex::new(PendingMetrics::default())),
+    tracer,
     lb_config,
   }))
 }
@@ -54,6 +66,10 @@ struct PrequalLbConfig {
   lb_config: LbConfig,
   stats: Arc<LbStats>,
   pending: PendingMetricsHandle,
+  /// `Some` only when tracing is enabled and the exporter initialized; cloned
+  /// into each worker `PrequalLoadBalancer`. The cheap `is_some()` check is the
+  /// kill-switch the hot path tests before any FFI work.
+  tracer: Option<Arc<DecisionTracer>>,
 }
 
 impl LoadBalancerConfig for PrequalLbConfig {
@@ -66,6 +82,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
       pending: self.pending.clone(),
       probe_rate: self.lb_config.effective_probe_rate(),
       seen_replicas: HashSet::new(),
+      tracer: self.tracer.clone(),
     })
   }
 }
@@ -78,6 +95,16 @@ struct PrequalLoadBalancer {
   pending: PendingMetricsHandle,
   probe_rate: f64,
   seen_replicas: HashSet<String>,
+  tracer: Option<Arc<DecisionTracer>>,
+}
+
+/// One `choose_host` outcome: the chosen Envoy host index plus the rule/class
+/// that produced it, so the decision span and the Prometheus counters draw from
+/// a single source of truth instead of duplicating the branch.
+struct Decision {
+  index: u32,
+  rule: &'static str,
+  class: Option<Partition>,
 }
 
 impl PrequalLoadBalancer {
@@ -166,7 +193,11 @@ impl PrequalLoadBalancer {
     }
   }
 
-  fn select_and_record(&self, pool: &mut probe_pool::ProbePool, healthy_host_count: usize) -> u32 {
+  fn select_and_record(
+    &self,
+    pool: &mut probe_pool::ProbePool,
+    healthy_host_count: usize,
+  ) -> Decision {
     // Below 2 probes, HCL has nothing to compare; fall back to uniform random.
     let selection = if pool.len() >= 2 {
       pool.select_replica()
@@ -185,32 +216,31 @@ impl PrequalLoadBalancer {
           },
           1,
         );
-        idx
+        Decision {
+          index: idx,
+          rule: "hcl",
+          class: Some(partition),
+        }
       },
       None => {
         self.gauge(self.stats.pool.hot_size, 0);
         self.gauge(self.stats.pool.cold_size, 0);
         self.gauge(self.stats.pool.rif_limit_current, 0);
         self.inc(self.stats.select.random_fallback, 1);
-        rand::rng().random_range(0 .. healthy_host_count) as u32
+        Decision {
+          index: rand::rng().random_range(0 .. healthy_host_count) as u32,
+          rule: "random_fallback",
+          class: None,
+        }
       },
     }
   }
 
   fn record_pool_gauges(&self, pool: &probe_pool::ProbePool) {
-    let threshold = pool.rif_threshold();
-    let (hot, cold) = match threshold {
-      Some(t) => pool.iter().fold((0u64, 0u64), |(h, c), e| {
-        if e.rif > t { (h + 1, c) } else { (h, c + 1) }
-      }),
-      None => (0, 0),
-    };
+    let (hot, cold, rif_limit) = pool.partition_counts();
     self.gauge(self.stats.pool.hot_size, hot);
     self.gauge(self.stats.pool.cold_size, cold);
-    self.gauge(
-      self.stats.pool.rif_limit_current,
-      threshold.unwrap_or(0) as u64,
-    );
+    self.gauge(self.stats.pool.rif_limit_current, rif_limit);
   }
 
   fn record_eviction_report(
@@ -245,6 +275,9 @@ impl LoadBalancer for PrequalLoadBalancer {
     if healthy_host_count == 0 {
       return None;
     }
+    // Wall-clock span start, captured only when tracing is on — the `is_some()`
+    // check is the kill-switch, so the off path takes no `SystemTime` syscall.
+    let span_start = self.tracer.as_ref().map(|_| SystemTime::now());
 
     self.drain_pending_metrics();
 
@@ -262,18 +295,54 @@ impl LoadBalancer for PrequalLoadBalancer {
     );
 
     let mut pool = self.probe_pool.lock().unwrap();
-    let selected_index = self.select_and_record(&mut pool, healthy_host_count);
-    let report = pool.on_query(Instant::now(), Some(selected_index));
+    let decision = self.select_and_record(&mut pool, healthy_host_count);
+    // Snapshot decision-time pool state for the span BEFORE on_query mutates it
+    // (mark_used bumps the chosen RIF and may evict). Only when tracing is on.
+    let span_pool = span_start.map(|start| {
+      let (hot, cold, rif_limit) = pool.partition_counts();
+      let chosen = pool.entry_for(decision.index).map(|e| {
+        (
+          e.rif as u64,
+          e.latency.as_micros().min(u64::MAX as u128) as u64,
+        )
+      });
+      (start, hot, cold, rif_limit, pool.len() as u64, chosen)
+    });
+    let report = pool.on_query(Instant::now(), Some(decision.index));
     let pool_len = pool.len();
     drop(pool);
 
-    self.record_eviction_report(
-      &report,
-      pool_len,
-      t0.elapsed().as_micros().min(u64::MAX as u128) as u64,
-    );
+    let choose_host_latency_us = t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
+    self.record_eviction_report(&report, pool_len, choose_host_latency_us);
 
-    Some(HostSelection::at_default_priority(selected_index))
+    if let (Some(tracer), Some((start, hot, cold, rif_limit, pool_size, chosen))) =
+      (self.tracer.as_ref(), span_pool)
+      && envoy_lb.has_context()
+    {
+      let attrs = DecisionAttrs {
+        cluster: envoy_lb.get_cluster_name(),
+        replica: envoy_lb.get_healthy_host_address(0, decision.index as usize),
+        rule: decision.rule,
+        class: decision.class.map(|p| match p {
+          Partition::Hot => "hot",
+          Partition::Cold => "cold",
+        }),
+        healthy_host_count: healthy_host_count as u64,
+        pool_size,
+        hot_size: hot,
+        cold_size: cold,
+        rif_limit_current: rif_limit,
+        chosen_rif: chosen.map(|(rif, _)| rif),
+        chosen_est_latency_us: chosen.map(|(_, lat)| lat),
+        choose_host_latency_us,
+      };
+      let x_request_id = envoy_lb
+        .context_get_downstream_header("x-request-id", 0)
+        .map(|(v, _)| v);
+      tracer.emit_decision_span(x_request_id.as_deref(), start, SystemTime::now(), &attrs);
+    }
+
+    Some(HostSelection::at_default_priority(decision.index))
   }
 }
 
@@ -350,6 +419,7 @@ mod tests {
       pending: Arc::new(Mutex::new(PendingMetrics::default())),
       probe_rate: 2.0,
       seen_replicas: HashSet::new(),
+      tracer: None,
     };
     (lb, counters, stats)
   }
@@ -406,5 +476,28 @@ mod tests {
       c.get(&stats.select.random_fallback.0).copied().unwrap_or(0),
       0
     );
+  }
+
+  #[test]
+  fn select_and_record_reports_hcl_rule_and_class() {
+    let t = Instant::now();
+    let cold_low_lat = ProbeEntry::new(7, 10, Duration::from_millis(20), t);
+    let hot_high_rif = ProbeEntry::new(8, 20, Duration::from_millis(5), t);
+    let (lb, _c, _s) = build_lb(vec![cold_low_lat, hot_high_rif]);
+    let mut pool = lb.probe_pool.lock().unwrap();
+    let d = lb.select_and_record(&mut pool, 9);
+    assert_eq!(d.index, 7);
+    assert_eq!(d.rule, "hcl");
+    assert_eq!(d.class, Some(Partition::Cold));
+  }
+
+  #[test]
+  fn select_and_record_fallback_has_no_class() {
+    let (lb, _c, _s) = build_lb(vec![]);
+    let mut pool = lb.probe_pool.lock().unwrap();
+    let d = lb.select_and_record(&mut pool, 5);
+    assert!(d.index < 5);
+    assert_eq!(d.rule, "random_fallback");
+    assert_eq!(d.class, None);
   }
 }
