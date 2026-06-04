@@ -19,14 +19,13 @@ fn program_init() -> bool {
 fn new_lb_config(
   _name: &str,
   _config: &[u8],
-  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
+  _envoy_lb_config: Arc<dyn EnvoyLbConfig>,
 ) -> Option<Box<dyn LoadBalancerConfig>> {
   // Envoy's lb_policy_config Any with a custom @type is silently stripped
   // (no registered descriptor), so _config is always empty in practice. The
   // LB reads its config from an out-of-band file instead.
   let lb_config = config::load();
   Some(Box::new(PrequalLbConfig {
-    envoy_lb_config,
     probe_pool: Arc::new(Mutex::new(probe_pool::ProbePool::new(
       lb_config.effective_pool_size(),
       Duration::from_millis(lb_config.effective_max_age_ms()),
@@ -41,7 +40,6 @@ fn new_lb_config(
 declare_load_balancer_init_functions!(program_init, new_lb_config);
 
 struct PrequalLbConfig {
-  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
   lb_config: LbConfig,
 }
@@ -49,7 +47,6 @@ struct PrequalLbConfig {
 impl LoadBalancerConfig for PrequalLbConfig {
   fn new_load_balancer(&self, _envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
     Box::new(PrequalLoadBalancer {
-      envoy_lb_config: self.envoy_lb_config.clone(),
       probe_pool: self.probe_pool.clone(),
       prober_state: ProberState::new(),
       probe_rate: self.lb_config.effective_probe_rate(),
@@ -58,7 +55,6 @@ impl LoadBalancerConfig for PrequalLbConfig {
 }
 
 struct PrequalLoadBalancer {
-  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
   prober_state: ProberState,
   probe_rate: f64,

@@ -41,7 +41,7 @@ impl ProberState {
 struct Replica {
   address: String,
   index: usize,
-  priority: usize,
+  _priority: usize,
 }
 
 struct ProbeResult {
@@ -78,7 +78,7 @@ pub fn send_probes(
       Some(Replica {
         index: *index,
         address,
-        priority: 0,
+        _priority: 0,
       })
     })
     .collect::<Vec<Replica>>();
