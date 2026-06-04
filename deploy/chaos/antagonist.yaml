@@ -1,0 +1,25 @@
+# Time-varying CPU antagonist (Prequal paper's "unpredictable time-varying antagonist load").
+# Every 60s a fresh random 50% of backends get a 2-worker CPU hog for 60s — so the "cracks
+# of spare capacity" move around the fleet. Under load, a stressed pod's slice of the shared
+# pool is split with the hog, so its service starves → that replica loses capacity until the
+# next rotation. A latency/RIF-aware LB (Prequal) tracks the free half; RR/least-request don't.
+#
+# Randomized targeting (not seeded — Chaos Mesh has no RNG seed); over n=10 reps each policy
+# faces the same antagonist *distribution*, so the comparison is fair and the CIs capture it.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Schedule
+metadata: { name: antagonist, namespace: prequal }
+spec:
+  schedule: "@every 60s"
+  concurrencyPolicy: Forbid
+  historyLimit: 1
+  type: StressChaos
+  stressChaos:
+    mode: fixed-percent
+    value: "50"
+    duration: 60s
+    selector:
+      namespaces: [prequal]
+      labelSelectors: { app: prequal-backend }
+    stressors:
+      cpu: { workers: 2, load: 100 }
