@@ -1,0 +1,38 @@
+# Ingress Envoy running the Prequal LB module. Guaranteed QoS (requests==limits,
+# integer cpu) so CPU-manager-static pins it to exclusive cores, off the backend
+# pool. The `ingress-envoy` (rendered per policy) and `prequal` ConfigMaps are
+# created by run_k8s.py.
+apiVersion: v1
+kind: Service
+metadata: { name: ingress, namespace: prequal }
+spec:
+  selector: { app: prequal-ingress }
+  ports:
+    - { name: http, port: 10000 }
+    - { name: admin, port: 9901 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: ingress, namespace: prequal }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: prequal-ingress } }
+  template:
+    metadata: { labels: { app: prequal-ingress } }
+    spec:
+      volumes:
+        - { name: envoy, configMap: { name: ingress-envoy } }
+        - { name: prequal, configMap: { name: prequal } }
+      containers:
+        - name: envoy
+          image: prequal-envoy:dev
+          imagePullPolicy: IfNotPresent
+          command: ["envoy", "-c", "/etc/envoy/envoy.yaml"]
+          ports: [{ containerPort: 10000 }, { containerPort: 9901 }]
+          readinessProbe: { httpGet: { path: /ready, port: 9901 }, periodSeconds: 2 }
+          resources:
+            requests: { cpu: "2", memory: 2Gi }
+            limits: { cpu: "2", memory: 2Gi }
+          volumeMounts:
+            - { name: envoy, mountPath: /etc/envoy/envoy.yaml, subPath: envoy.yaml }
+            - { name: prequal, mountPath: /etc/envoy/prequal.json, subPath: prequal.json }
