@@ -1,0 +1,67 @@
+# DRAFT (untested) — multi-node equivalent of deploy/provision.sh, for when the testbed
+# scales past a few boxes. Runs against all hosts in parallel in one invocation.
+# Inventory: a [testbed] group, e.g.   donald
+#                                       mickey
+#                                       minnie
+# Run:  ansible-playbook -i hosts deploy/provision.yml          (add -e install_chaos=true for the antagonist phase)
+# Kernel changes (SMT, modules) are ephemeral by design — re-run after a reboot.
+- hosts: testbed
+  become: true
+  vars:
+    k3s_version: v1.35.5+k3s1
+    nerdctl_version: "2.0.3"
+    install_chaos: false
+  tasks:
+    - name: Disable SMT (ephemeral)
+      ansible.builtin.shell: echo off > /sys/devices/system/cpu/smt/control
+      changed_when: false
+
+    - name: Load netfilter modules this kernel won't auto-load (ephemeral)
+      community.general.modprobe:
+        name: "{{ item }}"
+      loop: [veth, xt_addrtype, xt_tcpudp, xt_statistic, xt_recent, xt_multiport, xt_nat]
+
+    - name: Write k3s config
+      ansible.builtin.copy:
+        dest: /etc/rancher/k3s/config.yaml
+        content: |
+          disable:
+            - traefik
+          disable-network-policy: true
+          kubelet-arg:
+            - "cpu-manager-policy=static"
+            - "cpu-manager-policy-options=full-pcpus-only=true"
+            - "reserved-cpus=0"
+            - "kube-reserved=cpu=500m"
+          kube-proxy-arg:
+            - "masquerade-all=true"
+
+    - name: Install k3s
+      ansible.builtin.shell: "curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION={{ k3s_version }} sh -"
+      args:
+        creates: /usr/local/bin/k3s
+
+    - name: Hand the kubeconfig to the login user (else root-only → no non-root kubectl)
+      ansible.builtin.file:
+        path: /etc/rancher/k3s/k3s.yaml
+        owner: "{{ ansible_user }}"
+
+    - name: Install nerdctl-full
+      ansible.builtin.unarchive:
+        src: "https://github.com/containerd/nerdctl/releases/download/v{{ nerdctl_version }}/nerdctl-full-{{ nerdctl_version }}-linux-amd64.tar.gz"
+        dest: /usr/local
+        remote_src: true
+        creates: /usr/local/bin/nerdctl
+
+    - name: Chaos Mesh (antagonist phase)
+      when: install_chaos | bool
+      ansible.builtin.shell: |
+        helm repo add chaos-mesh https://charts.chaos-mesh.org && helm repo update
+        helm upgrade --install chaos-mesh chaos-mesh/chaos-mesh -n chaos-mesh --create-namespace \
+          --set chaosDaemon.runtime=containerd --set chaosDaemon.socketPath=/run/k3s/containerd/containerd.sock
+      environment:
+        KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+
+    - name: Wait for node Ready
+      ansible.builtin.command: k3s kubectl wait --for=condition=Ready node --all --timeout=120s
+      changed_when: false
