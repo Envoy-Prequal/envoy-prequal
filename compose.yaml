@@ -57,6 +57,19 @@ services:
       - .:/work
     command: cargo build --release
 
+  # ── Criterion benches ──────────────────────────────────────────────────────
+    
+  criterion:
+    build:
+      context: ${PWD}/builder
+    image: builder:latest
+    working_dir: /work
+    environment:
+      CARGO_HOME: /work/target/.cargo-home
+    volumes:
+      - ${PWD}:/work
+    command: cargo bench -p prequal-bench
+
   # ── load generation ────────────────────────────────────────────────────────
 
   nighthawk:

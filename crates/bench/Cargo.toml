@@ -1,0 +1,15 @@
+[package]
+name = "prequal-bench"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+prequal-lb = { path = "../lb" }
+rand.workspace = true
+
+[dev-dependencies]
+criterion = "0.7"
+
+[[bench]]
+name = "probe_pool"
+harness = false
