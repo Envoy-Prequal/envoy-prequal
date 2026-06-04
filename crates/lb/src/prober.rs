@@ -89,7 +89,7 @@ fn get_replica_ips_to_probe(
     .collect::<Vec<Replica>>()
 }
 
-/// Uses a seperate thread to send probes to replicas
+/// Uses a separate thread to send probes to replicas
 pub fn send_probes_async(
   envoy_lb: &dyn EnvoyLoadBalancer,
   prober_state: &mut ProberState,
