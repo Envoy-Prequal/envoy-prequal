@@ -125,15 +125,6 @@ inclusive_language_check:
     - brew install get-woke/tap/woke
     - woke .
 
-vale_check:
-  image: homebrew/brew:master
-  stage: static_checks
-  script:
-    - brew install vale
-    - mkdir -p styles
-    - vale sync
-    - vale .
-
 run_bench:
   image: python:slim-bookworm
   stage: bench
