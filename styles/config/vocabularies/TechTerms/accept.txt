@@ -38,3 +38,4 @@ iters
 (?i)pid
 (?i)dns
 quantile
+q_rif
