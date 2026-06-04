@@ -183,7 +183,7 @@ impl ProbePool {
   }
 
   /// Evict probes that have been received too long ago.
-  /// Prequal eviction mehchanism III.
+  /// Prequal eviction mechanism III.
   fn evict_expired(&mut self, now: Instant) {
     if now.duration_since(self.lower_bound_received_at) < self.max_age {
       return;
