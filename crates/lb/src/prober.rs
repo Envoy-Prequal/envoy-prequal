@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::probe_pool::{ProbeEntry, ProbePool};
 use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
 use prequal_common::ProbePayload;
@@ -21,7 +19,7 @@ static PROBER_RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
 
 static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
   Client::builder()
-    .timeout(Duration::from_millis(100))
+    .timeout(Duration::from_millis(3))
     .build()
     .unwrap()
 });
@@ -43,12 +41,12 @@ impl ProberState {
 struct Replica {
   address: String,
   index: usize,
-  priority: usize,
+  _priority: usize,
 }
 
 struct ProbeResult {
   rif: usize,
-  latency_us: f64,
+  latency_us: u32,
   replica: Replica,
 }
 
@@ -80,7 +78,7 @@ pub fn send_probes(
       Some(Replica {
         index: *index,
         address,
-        priority: 0,
+        _priority: 0,
       })
     })
     .collect::<Vec<Replica>>();
@@ -116,7 +114,7 @@ async fn send_probes_and_update_pool(
       let entry = ProbeEntry::new(
         probe_result.replica.index as u32,
         probe_result.rif as u32,
-        Duration::from_micros(probe_result.latency_us as u64),
+        probe_result.latency_us,
         Instant::now(),
       );
 
@@ -135,7 +133,7 @@ async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
 
   Ok(ProbeResult {
     rif: payload.rif as usize,
-    latency_us: payload.latency_us as f64,
+    latency_us: payload.latency_us,
     replica: replica.clone(),
   })
 }
