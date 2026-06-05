@@ -28,14 +28,14 @@ enum EvictionRule {
 }
 
 impl EvictionRule {
-  fn apply_and_next(&self, pool: &mut ProbePool) -> Self {
+  fn apply_and_next(&self, pool: &mut ProbePool, rif_threshold: u32) -> Self {
     match self {
       Self::Oldest => {
         pool.remove_oldest();
         Self::Worst
       },
       Self::Worst => {
-        pool.remove_worst_hcl();
+        pool.remove_worst_hcl(rif_threshold);
         Self::Oldest
       },
     }
@@ -44,25 +44,21 @@ impl EvictionRule {
 
 // Pool of probe responses used by the replica selector.
 pub struct ProbePool {
-  entries: Vec<ProbeEntry>, // paper sets size to 16 entries, Vec is fine
-  // consider switching to VecDeque (ring buf) if actually need
+  entries: Vec<ProbeEntry>,
   max_size: usize,
   max_age: Duration,
   b_reuse: f32,
   b_reuse_remainder: f32,
   r_remove: f32,
   r_remove_remainder: f32,
-  q_rif: f32,
   next_eviction_rule: EvictionRule,
   lower_bound_received_at: Instant,
 }
 
 impl ProbePool {
-  pub fn new(max_size: usize, max_age: Duration, b_reuse: f32, r_remove: f32, q_rif: f32) -> Self {
+  pub fn new(max_size: usize, max_age: Duration, b_reuse: f32, r_remove: f32) -> Self {
     assert!(max_size >= 1, "max_size must be >= 1");
     assert!(r_remove >= 0.0, "r_remove must be >= 0");
-    // Paper formula 1: reuselimit = max{1, (1+δ) / ((1-m/n)·rprobe - removeworst)}.
-    // The formula can produce sub-1 values; the paper clamps, so we do too.
     let b_reuse = b_reuse.max(1.0);
     Self {
       entries: Vec::with_capacity(max_size),
@@ -72,7 +68,6 @@ impl ProbePool {
       b_reuse_remainder: 0.0,
       r_remove,
       r_remove_remainder: 0.0,
-      q_rif,
       next_eviction_rule: EvictionRule::Oldest,
       lower_bound_received_at: Instant::now(),
     }
@@ -81,7 +76,7 @@ impl ProbePool {
   /// Adds a probe response. If a probe for the same replica already exists,
   /// only the fresher one (by `received_at`) is kept — a stale probe arriving
   /// after a newer one is rejected. The pool holds at most one probe per
-  /// replica. If at capacity after dedupe, evicts the oldest by `received_at`
+  /// replica. If at capacity after de-dupe, evicts the oldest by `received_at`
   /// (FIFO).
   /// Prequal eviction mechanism I.
   pub fn push(&mut self, mut e: ProbeEntry) {
@@ -128,17 +123,17 @@ impl ProbePool {
   /// self-send compensation), and applies the per-query "remove worst"
   /// pressure. Pass `picked = None` if the selector fell back to uniform
   /// random because pool occupancy was below the threshold.
-  pub fn select_replica(&mut self, now: Instant) -> Option<u32> {
+  pub fn select_replica(&mut self, now: Instant, rif_threshold: u32) -> Option<u32> {
     self.evict_expired(now);
 
     if self.entries.is_empty() {
       return None;
     }
 
-    let pos = self.select_by_hcl(self.q_rif)?;
+    let pos = self.select_by_hcl(rif_threshold)?;
     let selected_replica_idx = self.entries[pos].replica_idx;
     self.mark_used(pos);
-    self.evict_per_query();
+    self.evict_per_query(rif_threshold);
     Some(selected_replica_idx)
   }
 
@@ -174,11 +169,11 @@ impl ProbePool {
     floor as u32
   }
 
-  fn evict_per_query(&mut self) {
+  fn evict_per_query(&mut self, rif_threshold: u32) {
     let k = self.next_remove_count();
     for _ in 0 .. std::cmp::min(k, self.entries.len() as u32) {
       let current_rule = self.next_eviction_rule.clone(); // Tmp for borrow checker
-      self.next_eviction_rule = current_rule.apply_and_next(self);
+      self.next_eviction_rule = current_rule.apply_and_next(self, rif_threshold);
     }
   }
 
@@ -231,75 +226,90 @@ impl ProbePool {
     }
   }
 
-  fn remove_worst_hcl(&mut self) {
+  fn remove_worst_hcl(&mut self, rif_threshold: u32) {
     if self.entries.is_empty() {
       return;
     }
 
-    if let Some(pos) = self.select_by_inverse_hcl(self.q_rif) {
+    if let Some(pos) = self.select_by_inverse_hcl(rif_threshold) {
       self.entries.swap_remove(pos);
     }
   }
 
-  fn get_hot_cold(&mut self, q_rif: f32) -> usize {
+  fn partition_cold_hot(&mut self, rif_threshold: u32) -> usize {
     if self.entries.is_empty() {
       return 0;
     }
 
-    self.entries.sort_unstable_by_key(|a| a.rif);
-    let mut boundary_index: usize = (self.entries.len() as f32 * q_rif).floor() as usize;
-
-    // Make sure ties are considered
-    if boundary_index == 0 {
-      return 0;
-    }
-    while boundary_index < self.entries.len()
-      && self.entries[boundary_index].rif == self.entries[boundary_index - 1].rif
-    {
+    // In-place partition
+    let mut boundary_index = 0;
+    let mut upper = self.entries.len() - 1;
+    loop {
+      while self.entries[upper].rif > rif_threshold {
+        if upper == boundary_index {
+          return boundary_index;
+        }
+        upper -= 1;
+      }
+      while self.entries[boundary_index].rif <= rif_threshold {
+        boundary_index += 1;
+        if boundary_index >= upper {
+          return boundary_index;
+        }
+      }
+      
+      self.entries.swap(boundary_index, upper);
       boundary_index += 1;
+      upper -= 1;
+      if upper < boundary_index {
+        return boundary_index;
+      }
     }
-    boundary_index
   }
 
-  fn select_by_hcl(&mut self, q_rif: f32) -> Option<usize> {
+  fn select_by_hcl(&mut self, rif_threshold: u32) -> Option<usize> {
     if self.entries.is_empty() {
       return None;
     }
-    let boundary_index = self.get_hot_cold(q_rif);
+    let boundary_index = self.partition_cold_hot(rif_threshold);
 
     if boundary_index == 0 {
       // "if all probes in the pool are hot, then the one with lowest RIF is chosen"
-      Some(0)
+      self.entries
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, a)| a.rif)
+        .map(|(i, _)| i)
     } else {
       // "otherwise, the cold probe with the lowest latency is chosen.
-      let pos = self.entries[.. boundary_index]
+      self.entries[.. boundary_index]
         .iter()
         .enumerate()
         .min_by_key(|(_, a)| a.latency_us)
-        .unwrap()
-        .0;
-      Some(pos)
+        .map(|(i, _)| i)
     }
   }
 
-  fn select_by_inverse_hcl(&mut self, q_rif: f32) -> Option<usize> {
+  fn select_by_inverse_hcl(&mut self, rif_threshold: u32) -> Option<usize> {
     if self.entries.is_empty() {
       return None;
     }
-    let boundary_index = self.get_hot_cold(q_rif);
+    let boundary_index = self.partition_cold_hot(rif_threshold);
 
     if boundary_index < self.entries.len() {
       // If there are hot probes, we want to evict the worst hot probe (highest RIF)
-      Some(self.entries.len() - 1)
-    } else {
-      // If no hot probes, we evict the worst cold probe (highest latency)
-      let pos = self.entries[.. boundary_index]
+      self.entries[boundary_index ..]
         .iter()
         .enumerate()
-        .max_by_key(|&(_, a)| a.latency_us)
-        .unwrap()
-        .0;
-      Some(pos)
+        .max_by_key(|(_, a)| a.rif)
+        .map(|(i, _)| i + boundary_index)
+    } else {
+      // If no hot probes, we evict the worst cold probe (highest latency)
+      self.entries
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, a)| a.latency_us)
+        .map(|(i, _)| i)
     }
   }
 }
@@ -318,7 +328,6 @@ mod tests {
       Duration::from_millis(100),
       b_reuse,
       r_remove,
-      0.75,
     )
   }
 
@@ -330,14 +339,14 @@ mod tests {
     p.push(entry(2, 50, 20, t)); // cold
 
     // selects cold by lowest latency (tied here, but it's the only cold)
-    assert_eq!(p.select_replica(t), Some(2));
+    assert_eq!(p.select_replica(t, 75), Some(2));
   }
 
   #[test]
   fn select_replica_empty_pool_returns_none() {
     let mut p = pool(4, 100.0, 0.0);
     let t = Instant::now();
-    assert_eq!(p.select_replica(t), None);
+    assert_eq!(p.select_replica(t, 75), None);
   }
 
   #[test]
@@ -401,10 +410,10 @@ mod tests {
     p.push(entry(2, 100, 1, t + Duration::from_millis(1))); // hot
     p.push(entry(3, 1, 50, t + Duration::from_millis(2)));
 
-    p.evict_per_query();
+    p.evict_per_query(75);
     assert!(p.iter().all(|e| e.replica_idx != 1)); // oldest gone
 
-    p.evict_per_query();
+    p.evict_per_query(75);
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r, vec![3]); // hot replica 2 gone
   }
@@ -417,9 +426,8 @@ mod tests {
     p.push(entry(2, 0, 50, t + Duration::from_millis(1)));
     p.push(entry(3, 0, 200, t + Duration::from_millis(2))); // max latency
 
-    p.evict_per_query(); // oldest = 1
-    assert_eq!(2, p.get_hot_cold(0.75));
-    p.evict_per_query(); // cold worst = 3
+    p.evict_per_query(0); // oldest = 1
+    p.evict_per_query(0); // cold worst = 3
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r, vec![2]);
   }
@@ -440,9 +448,9 @@ mod tests {
     let mut p = pool(4, 2.0, 0.0);
     let t = Instant::now();
     p.push(entry(1, 5, 10, t));
-    p.select_replica(t + Duration::from_millis(1));
+    p.select_replica(t + Duration::from_millis(1), 5);
     assert_eq!(p.iter().next().unwrap().rif, 6); // self-send compensation
-    p.select_replica(t + Duration::from_millis(2));
+    p.select_replica(t + Duration::from_millis(2), 5);
     assert!(p.is_empty()); // budget=2 reached
   }
 
@@ -452,7 +460,7 @@ mod tests {
     let t = Instant::now();
     p.push(entry(0, 100, 20, t));
     p.push(entry(1, 50, 20, t));
-    let selected = p.select_by_hcl(0.5).unwrap();
+    let selected = p.select_by_hcl(75).unwrap();
     assert_eq!(1, p.entries[selected].replica_idx);
   }
 
@@ -462,7 +470,7 @@ mod tests {
     let t = Instant::now();
     p.push(entry(0, 100, 5, t));
     p.push(entry(1, 50, 20, t));
-    let selected = p.select_by_hcl(1.0).unwrap();
+    let selected = p.select_by_hcl(100).unwrap();
     assert_eq!(0, p.entries[selected].replica_idx);
   }
 }
