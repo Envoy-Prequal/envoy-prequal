@@ -246,7 +246,7 @@ impl ProbePool {
     if self.entries.is_empty() {
       return 0;
     }
-    
+
     self.entries.sort_unstable_by_key(|a| a.rif);
     let mut boundary_index: usize = (self.entries.len() as f32 * q_rif).floor() as usize;
 

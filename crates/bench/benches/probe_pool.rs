@@ -10,8 +10,8 @@ struct ProbeInputs {
   replica_b: Vec<u32>,
   rif_a: Vec<u32>,
   rif_b: Vec<u32>,
-  latency_a: Vec<f64>,
-  latency_b: Vec<f64>,
+  latency_a: Vec<u32>,
+  latency_b: Vec<u32>,
 }
 
 fn generate_inputs(iterations: u64) -> ProbeInputs {
@@ -28,8 +28,8 @@ fn generate_inputs(iterations: u64) -> ProbeInputs {
     replica_b.push(rng.random_range(0 .. 1024) as u32);
     rif_a.push(rng.random_range(0 .. 1000) as u32);
     rif_b.push(rng.random_range(0 .. 1000) as u32);
-    latency_a.push(rng.random_range(1.0 .. 200.0));
-    latency_b.push(rng.random_range(1.0 .. 200.0));
+    latency_a.push(rng.random_range(1 .. 200_000) as u32);
+    latency_b.push(rng.random_range(1 .. 200_000) as u32);
   }
 
   ProbeInputs {
