@@ -189,10 +189,16 @@ impl ProbePool {
       return;
     }
 
-    self.lower_bound_received_at = now;
     self
       .entries
       .retain(|p| now.duration_since(p.received_at) < self.max_age);
+
+    self.lower_bound_received_at = self
+      .entries
+      .iter()
+      .min_by_key(|p| p.received_at)
+      .unwrap()
+      .received_at;
   }
 
   /// Removes the entry with the smallest `received_at`. Used by both the FIFO
