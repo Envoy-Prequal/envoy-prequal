@@ -9,7 +9,7 @@ use envoy_proxy_dynamic_modules_rust_sdk::{
   EnvoyLbConfig,
 };
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Metric updates staged by the prober's tokio threads, drained and emitted by
 /// the next `choose_host` on the Envoy worker. Envoy's stat backends are
@@ -187,10 +187,10 @@ impl Recorder {
   /// Emits metrics staged by the prober threads on the Envoy worker thread
   /// (see `PendingMetrics` for why they can't be emitted directly).
   pub fn drain_pending(&mut self) {
-    // Poisoned lock: skip this cycle, next choose_host retries.
-    let Ok(mut p) = self.pending.lock() else {
-      return;
-    };
+    // A prober panic poisons the lock permanently; skipping would kill metrics
+    // The staged data is just counters with no invariant, so recover the guard
+    // and keep draining.
+    let mut p = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
     let mut newly_seen: Vec<String> = Vec::new();
     Self::drain_labeled(
       &*self.cfg,

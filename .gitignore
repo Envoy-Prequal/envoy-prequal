@@ -7,7 +7,7 @@ nh.json
 Cargo.lock
 node_modules
 package-lock.json
-onboarding/
+claude-onboarding/
 
 #####
 

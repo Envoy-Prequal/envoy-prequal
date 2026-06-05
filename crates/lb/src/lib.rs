@@ -11,7 +11,7 @@ use crate::metrics::{LbStats, PendingMetrics, PendingMetricsHandle, Recorder};
 use crate::prober::ProberState;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use rand::RngExt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 fn program_init() -> bool {
@@ -94,7 +94,13 @@ impl LoadBalancer for PrequalLoadBalancer {
       &self.recorder.prober_context(self.probe_pool.clone()),
     );
 
-    let mut pool = self.probe_pool.lock().unwrap();
+    // A prober panic under lock poisons the pool permanently; unwrapping would
+    // panic choose_host on every request and kill the LB. The pool has no broken
+    // invariant on panic, so recover the guard and keep serving.
+    let mut pool = self
+      .probe_pool
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
     // Below 2 probes, HCL has nothing to compare; fall back to uniform random.
     let selection = if pool.len() >= 2 {
       pool.select_replica()

@@ -7,7 +7,7 @@ use prequal_common::ProbePayload;
 use rand::rngs::ThreadRng;
 use rand::seq::index::sample;
 use reqwest::Client;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::task::JoinSet;
@@ -146,7 +146,8 @@ async fn send_probes_and_update_pool(
 }
 
 /// Push a successful probe into the pool and stage its metrics. A poisoned
-/// mutex means another thread panicked under lock, which is unrecoverable here.
+/// mutex means another thread panicked under lock; the staged data has no
+/// invariant, so we recover the guard rather than cascade the panic.
 fn record_probe_success(
   replica: Replica,
   probe_result: ProbeResult,
@@ -159,9 +160,12 @@ fn record_probe_success(
     Duration::from_micros(probe_result.latency_us as u64),
     Instant::now(),
   );
-  let evicted = probe_pool.lock().unwrap().push(entry);
+  let evicted = probe_pool
+    .lock()
+    .unwrap_or_else(PoisonError::into_inner)
+    .push(entry);
 
-  let mut p = pending.lock().unwrap();
+  let mut p = pending.lock().unwrap_or_else(PoisonError::into_inner);
   *p.probes_ok.entry(replica.address).or_insert(0) += 1;
   p.probe_latency_us.push(probe_result.rtt_us);
   if evicted {
@@ -171,7 +175,7 @@ fn record_probe_success(
 
 /// Stage failure metrics for a probe that errored or timed out.
 fn record_probe_failure(replica: Replica, e: reqwest::Error, pending: &PendingMetricsHandle) {
-  let mut p = pending.lock().unwrap();
+  let mut p = pending.lock().unwrap_or_else(PoisonError::into_inner);
   if e.is_timeout() {
     p.probes_timeout += 1;
   }

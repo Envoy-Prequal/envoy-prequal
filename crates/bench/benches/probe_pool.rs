@@ -71,7 +71,7 @@ fn exercise_probe_pool(iterations: u64, inputs: &ProbeInputs) {
     ));
 
     let picked = pool.select_replica();
-    pool.on_query(now, picked);
+    pool.on_query(now, picked.map(|(replica, _)| replica));
     black_box(picked);
   }
 }
