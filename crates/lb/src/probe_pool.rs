@@ -197,8 +197,7 @@ impl ProbePool {
       .entries
       .iter()
       .min_by_key(|p| p.received_at)
-      .unwrap()
-      .received_at;
+      .map_or_else(|| now, |p| p.received_at);
   }
 
   /// Removes the entry with the smallest `received_at`. Used by both the FIFO
