@@ -46,7 +46,7 @@ struct Replica {
 
 struct ProbeResult {
   rif: usize,
-  latency_us: f64,
+  latency_us: u32,
   replica: Replica,
 }
 
@@ -133,7 +133,7 @@ async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
 
   Ok(ProbeResult {
     rif: payload.rif as usize,
-    latency_us: payload.latency_us as f64,
+    latency_us: payload.latency_us,
     replica: replica.clone(),
   })
 }

@@ -4,13 +4,13 @@ use std::time::{Duration, Instant};
 pub struct ProbeEntry {
   pub replica_idx: u32,
   pub rif: u32,
-  pub latency_us: f64,
+  pub latency_us: u32,
   pub received_at: Instant,
   uses_left: u32,
 }
 
 impl ProbeEntry {
-  pub fn new(replica_idx: u32, rif: u32, latency_us: f64, received_at: Instant) -> Self {
+  pub fn new(replica_idx: u32, rif: u32, latency_us: u32, received_at: Instant) -> Self {
     Self {
       replica_idx,
       rif,
@@ -246,10 +246,11 @@ impl ProbePool {
     if self.entries.is_empty() {
       return 0;
     }
-    // "classify pool elements as hot if their RIF exceeds a specified
-    // quantile (QRIF) of the estimated distribution, otherwise cold."
+    
     self.entries.sort_unstable_by_key(|a| a.rif);
     let mut boundary_index: usize = (self.entries.len() as f32 * q_rif).floor() as usize;
+
+    // Make sure ties are considered
     if boundary_index == 0 {
       return 0;
     }
@@ -275,7 +276,7 @@ impl ProbePool {
       let pos = self.entries[.. boundary_index]
         .iter()
         .enumerate()
-        .min_by(|(_, a), (_, b)| a.latency_us.partial_cmp(&b.latency_us).unwrap())
+        .min_by_key(|(_, a)| a.latency_us)
         .unwrap()
         .0;
       Some(pos)
@@ -296,7 +297,7 @@ impl ProbePool {
       let pos = self.entries[.. boundary_index]
         .iter()
         .enumerate()
-        .max_by(|(_, a), (_, b)| a.latency_us.partial_cmp(&b.latency_us).unwrap())
+        .max_by_key(|&(_, a)| a.latency_us)
         .unwrap()
         .0;
       Some(pos)
@@ -308,8 +309,8 @@ impl ProbePool {
 mod tests {
   use super::*;
 
-  fn entry(replica: u32, rif: u32, latency_ms: u64, at: Instant) -> ProbeEntry {
-    ProbeEntry::new(replica, rif, (latency_ms * 1000) as f64, at)
+  fn entry(replica: u32, rif: u32, latency_us: u32, at: Instant) -> ProbeEntry {
+    ProbeEntry::new(replica, rif, latency_us, at)
   }
 
   fn pool(max_size: usize, b_reuse: f32, r_remove: f32) -> ProbePool {
@@ -452,7 +453,7 @@ mod tests {
     let t = Instant::now();
     p.push(entry(0, 100, 20, t));
     p.push(entry(1, 50, 20, t));
-    let selected = p.select_by_hcl(0.5);
+    let selected = p.select_by_hcl(0.5).unwrap();
     assert_eq!(1, p.entries[selected].replica_idx);
   }
 
@@ -462,7 +463,7 @@ mod tests {
     let t = Instant::now();
     p.push(entry(0, 100, 5, t));
     p.push(entry(1, 50, 20, t));
-    let selected = p.select_by_hcl(1.0);
+    let selected = p.select_by_hcl(1.0).unwrap();
     assert_eq!(0, p.entries[selected].replica_idx);
   }
 }
