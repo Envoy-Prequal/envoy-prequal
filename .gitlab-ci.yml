@@ -1,5 +1,6 @@
 stages:
   - static_checks
+  - security
   - tests
   - bench
 
@@ -47,6 +48,23 @@ clippy_check:
     - rustup component add clippy
     - cargo clippy --all-targets --all-features
 
+cargo_security_audit:
+  image: rust:latest
+  stage: security
+  extends: .rust_cache
+  script:
+    - cargo install cargo-audit
+    - cargo audit
+
+python_security_audit:
+  image: python:slim-bookworm
+  stage: security
+  extends: .pip_cache
+  script:
+    - pip install -U pip
+    - pip install pip-audit
+    - pip-audit
+
 rustfmt_check:
   image: rust:latest
   stage: static_checks
@@ -60,6 +78,7 @@ pylint_check:
   stage: static_checks
   extends: .pip_cache
   script:
+    - pip install -U pip
     - pip install pylint
     - python -m pylint $PWD
 
@@ -74,7 +93,7 @@ typescript_check:
 
 npm_security_audit:
   image: node:jod-alpine
-  stage: static_checks
+  stage: security
   extends: .npm_cache
   script:
     - cd service
@@ -86,9 +105,10 @@ black_check:
   stage: static_checks
   extends: .pip_cache
   script:
+    - pip install -U pip
     - pip install black
     - python -m black --check $PWD
-  
+
 cargo_test:
   image: rust:latest
   stage: tests
@@ -97,6 +117,13 @@ cargo_test:
     - apt-get update
     - apt-get -y install clang
     - cargo test --workspace
+
+inclusive_language_check:
+  image: homebrew/brew:master
+  stage: static_checks
+  script:
+    - brew install get-woke/tap/woke
+    - woke .
 
 run_bench:
   image: python:slim-bookworm
@@ -112,7 +139,7 @@ run_bench:
         --fail \
         --silent \
         --show-error \
-        --max-time 600 \
+        --max-time 1800 \
         -X POST "https://basmens.nl/bench" \
         -H "Content-Type: application/json" \
         -d '{"commitSha":"'"$CI_COMMIT_SHA"'"}' \

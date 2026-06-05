@@ -201,10 +201,9 @@ impl ProbePool {
     }
   }
 
-  /// Evict probes that have been received too long ago; returns the number
-  /// dropped. Prequal eviction mehchanism III.
-  fn evict_expired(&mut self, now: Instant) -> u32 {
-    let before = self.entries.len();
+  /// Evict probes that have been received too long ago.
+  /// Prequal eviction mechanism III.
+  fn evict_expired(&mut self, now: Instant) {
     self
       .entries
       .retain(|p| now.duration_since(p.received_at) < self.max_age);

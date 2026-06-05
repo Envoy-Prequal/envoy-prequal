@@ -3,7 +3,7 @@
 mod config;
 mod hcl;
 mod metrics;
-mod probe_pool;
+pub mod probe_pool;
 mod prober;
 
 use crate::config::PrequalLbConfig as LbConfig;

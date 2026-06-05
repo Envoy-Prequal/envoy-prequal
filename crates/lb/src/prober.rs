@@ -62,7 +62,7 @@ struct ProbeResult {
   rtt_us: u64, // prober-observed round trip, distinct from the responder's latency_us
 }
 
-/// Uses a seperate thread to send probes to replicas
+/// Uses a separate thread to send probes to replicas
 pub fn send_probes(
   envoy_lb: &dyn EnvoyLoadBalancer,
   prober_state: &mut ProberState,
