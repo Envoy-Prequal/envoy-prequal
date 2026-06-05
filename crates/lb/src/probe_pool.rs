@@ -257,7 +257,7 @@ impl ProbePool {
           return boundary_index;
         }
       }
-      
+
       self.entries.swap(boundary_index, upper);
       boundary_index += 1;
       upper -= 1;
@@ -275,7 +275,8 @@ impl ProbePool {
 
     if boundary_index == 0 {
       // "if all probes in the pool are hot, then the one with lowest RIF is chosen"
-      self.entries
+      self
+        .entries
         .iter()
         .enumerate()
         .min_by_key(|(_, a)| a.rif)
@@ -305,7 +306,8 @@ impl ProbePool {
         .map(|(i, _)| i + boundary_index)
     } else {
       // If no hot probes, we evict the worst cold probe (highest latency)
-      self.entries
+      self
+        .entries
         .iter()
         .enumerate()
         .max_by_key(|(_, a)| a.latency_us)
@@ -323,12 +325,7 @@ mod tests {
   }
 
   fn pool(max_size: usize, b_reuse: f32, r_remove: f32) -> ProbePool {
-    ProbePool::new(
-      max_size,
-      Duration::from_millis(100),
-      b_reuse,
-      r_remove,
-    )
+    ProbePool::new(max_size, Duration::from_millis(100), b_reuse, r_remove)
   }
 
   #[test]
