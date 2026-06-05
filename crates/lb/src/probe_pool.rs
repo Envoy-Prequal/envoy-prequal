@@ -135,7 +135,7 @@ impl ProbePool {
       return None;
     }
 
-    let pos = self.select_by_hcl(self.q_rif);
+    let pos = self.select_by_hcl(self.q_rif)?;
     let selected_replica_idx = self.entries[pos].replica_idx;
     self.mark_used(pos);
     self.evict_per_query();
@@ -237,8 +237,9 @@ impl ProbePool {
       return;
     }
 
-    let pos = self.select_by_inverse_hcl(self.q_rif);
-    self.entries.swap_remove(pos);
+    if let Some(pos) = self.select_by_inverse_hcl(self.q_rif) {
+      self.entries.swap_remove(pos);
+    }
   }
 
   fn get_hot_cold(&mut self, q_rif: f32) -> usize {
@@ -260,47 +261,45 @@ impl ProbePool {
     boundary_index
   }
 
-  fn select_by_hcl(&mut self, q_rif: f32) -> usize {
-    // "QRIF ∈ [0.6, 0.9] is a good choice", 0 is RIF-only control
+  fn select_by_hcl(&mut self, q_rif: f32) -> Option<usize> {
     if self.entries.is_empty() {
-      panic!("select_by_hcl called with empty pool")
+      return None;
     }
     let boundary_index = self.get_hot_cold(q_rif);
 
-    // Assume pool is not empty
     if boundary_index == 0 {
       // "if all probes in the pool are hot, then the one with lowest RIF is chosen"
-      0
+      Some(0)
     } else {
       // "otherwise, the cold probe with the lowest latency is chosen.
-      self.entries[.. boundary_index]
+      let pos = self.entries[.. boundary_index]
         .iter()
         .enumerate()
         .min_by(|(_, a), (_, b)| a.latency_us.partial_cmp(&b.latency_us).unwrap())
         .unwrap()
-        .0
+        .0;
+      Some(pos)
     }
   }
 
-  fn select_by_inverse_hcl(&mut self, q_rif: f32) -> usize {
-    // Always select the worst probe
+  fn select_by_inverse_hcl(&mut self, q_rif: f32) -> Option<usize> {
     if self.entries.is_empty() {
-      panic!("select_by_inverse_hcl called with empty pool")
+      return None;
     }
     let boundary_index = self.get_hot_cold(q_rif);
 
-    // Assume pool is not empty
     if boundary_index < self.entries.len() {
       // If there are hot probes, we want to evict the worst hot probe (highest RIF)
-      self.entries.len() - 1
+      Some(self.entries.len() - 1)
     } else {
       // If no hot probes, we evict the worst cold probe (highest latency)
-      self.entries[.. boundary_index]
+      let pos = self.entries[.. boundary_index]
         .iter()
         .enumerate()
         .max_by(|(_, a), (_, b)| a.latency_us.partial_cmp(&b.latency_us).unwrap())
         .unwrap()
-        .0
+        .0;
+      Some(pos)
     }
   }
 }
