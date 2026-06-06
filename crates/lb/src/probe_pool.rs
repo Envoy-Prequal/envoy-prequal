@@ -235,7 +235,7 @@ impl ProbePool {
       self.entries.swap_remove(pos);
     }
   }
-  
+
   fn partition_cold_hot(&mut self, rif_threshold: u32) -> usize {
     if self.entries.is_empty() {
       return 0;
