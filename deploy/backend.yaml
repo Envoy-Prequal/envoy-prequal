@@ -1,7 +1,11 @@
-# Backend tiers (the "realistic" profile: 8 fast / 5 medium / 3 slow). Each pod runs
-# the node service + the responder Envoy (shared netns → 127.0.0.1:3001). Equal CPU
-# request per replica (equal CFS weight); no limit → Burstable → all replicas share
-# and burst into the node's spare pool. `responder` ConfigMap comes from envoy/responder.yaml.
+# Backend tiers, pinned multi-node profile: 15 fast / 9 medium / 6 slow = 30 replicas,
+# 10 per backend node (topology spread keeps the tier mix uniform per node). Each pod is
+# Guaranteed QoS with `service` at exactly 1 integer CPU, so CPU-manager-static pins it
+# to its own exclusive physical core: the core is the replica's "machine" in the paper's
+# model. Its antagonist is injected INTO that core (per-pod StressChaos into the service
+# cgroup at load=40): the service keeps a >=60% floor when the antagonist is ON and
+# bursts to 100% of its core when it idles -- the "crack of spare capacity". The
+# fractional `responder` floats unpinned in the node's leftover shared CPU.
 apiVersion: v1
 kind: Service
 metadata: { name: backend, namespace: prequal }
@@ -14,18 +18,26 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: { name: backend-fast, namespace: prequal }
 spec:
-  replicas: 8
+  replicas: 15
   selector: { matchLabels: { app: prequal-backend, tier: fast } }
   template:
     metadata: { labels: { app: prequal-backend, tier: fast } }
     spec:
+      nodeSelector: { prequal/role: backend }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: { matchLabels: { app: prequal-backend, tier: fast } }
       volumes: [{ name: responder, configMap: { name: responder } }]
       containers:
         - name: service
           image: prequal-backend:dev
           imagePullPolicy: IfNotPresent
           command: ["node", "/app/dist/app.js"]
-          resources: { requests: { cpu: 200m, memory: 1Gi } }
+          resources:
+            requests: { cpu: "1", memory: 1Gi }
+            limits: { cpu: "1", memory: 1Gi }
           env:
             - { name: WORKER_POOL_SIZE, value: "10" }
             - { name: HASH_CALCULATIONS, value: "90000" }
@@ -40,25 +52,35 @@ spec:
           command: ["envoy", "-c", "/etc/envoy/responder.yaml"]
           ports: [{ containerPort: 3000 }, { containerPort: 9901 }]
           readinessProbe: { httpGet: { path: /healthz, port: 3000 }, periodSeconds: 2 }
-          resources: { requests: { cpu: 100m, memory: 256Mi } }
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+            limits: { cpu: 50m, memory: 256Mi }
           volumeMounts: [{ name: responder, mountPath: /etc/envoy/responder.yaml, subPath: responder.yaml }]
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: backend-medium, namespace: prequal }
 spec:
-  replicas: 5
+  replicas: 9
   selector: { matchLabels: { app: prequal-backend, tier: medium } }
   template:
     metadata: { labels: { app: prequal-backend, tier: medium } }
     spec:
+      nodeSelector: { prequal/role: backend }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: { matchLabels: { app: prequal-backend, tier: medium } }
       volumes: [{ name: responder, configMap: { name: responder } }]
       containers:
         - name: service
           image: prequal-backend:dev
           imagePullPolicy: IfNotPresent
           command: ["node", "/app/dist/app.js"]
-          resources: { requests: { cpu: 200m, memory: 1Gi } }
+          resources:
+            requests: { cpu: "1", memory: 1Gi }
+            limits: { cpu: "1", memory: 1Gi }
           env:
             - { name: WORKER_POOL_SIZE, value: "10" }
             - { name: HASH_CALCULATIONS, value: "600000" }
@@ -73,25 +95,35 @@ spec:
           command: ["envoy", "-c", "/etc/envoy/responder.yaml"]
           ports: [{ containerPort: 3000 }, { containerPort: 9901 }]
           readinessProbe: { httpGet: { path: /healthz, port: 3000 }, periodSeconds: 2 }
-          resources: { requests: { cpu: 100m, memory: 256Mi } }
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+            limits: { cpu: 50m, memory: 256Mi }
           volumeMounts: [{ name: responder, mountPath: /etc/envoy/responder.yaml, subPath: responder.yaml }]
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: backend-slow, namespace: prequal }
 spec:
-  replicas: 3
+  replicas: 6
   selector: { matchLabels: { app: prequal-backend, tier: slow } }
   template:
     metadata: { labels: { app: prequal-backend, tier: slow } }
     spec:
+      nodeSelector: { prequal/role: backend }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: { matchLabels: { app: prequal-backend, tier: slow } }
       volumes: [{ name: responder, configMap: { name: responder } }]
       containers:
         - name: service
           image: prequal-backend:dev
           imagePullPolicy: IfNotPresent
           command: ["node", "/app/dist/app.js"]
-          resources: { requests: { cpu: 200m, memory: 1Gi } }
+          resources:
+            requests: { cpu: "1", memory: 1Gi }
+            limits: { cpu: "1", memory: 1Gi }
           env:
             - { name: WORKER_POOL_SIZE, value: "10" }
             - { name: HASH_CALCULATIONS, value: "3000000" }
@@ -106,5 +138,7 @@ spec:
           command: ["envoy", "-c", "/etc/envoy/responder.yaml"]
           ports: [{ containerPort: 3000 }, { containerPort: 9901 }]
           readinessProbe: { httpGet: { path: /healthz, port: 3000 }, periodSeconds: 2 }
-          resources: { requests: { cpu: 100m, memory: 256Mi } }
+          resources:
+            requests: { cpu: 50m, memory: 256Mi }
+            limits: { cpu: 50m, memory: 256Mi }
           volumeMounts: [{ name: responder, mountPath: /etc/envoy/responder.yaml, subPath: responder.yaml }]
