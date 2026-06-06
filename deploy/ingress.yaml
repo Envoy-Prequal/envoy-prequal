@@ -20,6 +20,7 @@ spec:
   template:
     metadata: { labels: { app: prequal-ingress } }
     spec:
+      nodeSelector: { prequal/role: client }  # client box: LB + load generator only
       volumes:
         - { name: envoy, configMap: { name: ingress-envoy } }
         - { name: prequal, configMap: { name: prequal } }
