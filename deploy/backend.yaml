@@ -1,5 +1,5 @@
-# Backend tiers, pinned multi-node profile: 15 fast / 9 medium / 6 slow = 30 replicas,
-# 10 per backend node (topology spread keeps the tier mix uniform per node). Each pod is
+# Backend tiers, pinned multi-node profile: 14 fast / 8 medium / 5 slow = 27 replicas,
+# 9 per backend node (topology spread keeps the tier mix uniform per node). Each pod is
 # Guaranteed QoS with `service` at exactly 1 integer CPU, so CPU-manager-static pins it
 # to its own exclusive physical core: the core is the replica's "machine" in the paper's
 # model. Its antagonist is injected INTO that core (per-pod StressChaos into the service
@@ -18,7 +18,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: { name: backend-fast, namespace: prequal }
 spec:
-  replicas: 15
+  replicas: 14
   selector: { matchLabels: { app: prequal-backend, tier: fast } }
   template:
     metadata: { labels: { app: prequal-backend, tier: fast } }
@@ -53,15 +53,15 @@ spec:
           ports: [{ containerPort: 3000 }, { containerPort: 9901 }]
           readinessProbe: { httpGet: { path: /healthz, port: 3000 }, periodSeconds: 2 }
           resources:
-            requests: { cpu: 50m, memory: 256Mi }
-            limits: { cpu: 50m, memory: 256Mi }
+            requests: { cpu: 200m, memory: 256Mi }
+            limits: { cpu: 200m, memory: 256Mi }
           volumeMounts: [{ name: responder, mountPath: /etc/envoy/responder.yaml, subPath: responder.yaml }]
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: backend-medium, namespace: prequal }
 spec:
-  replicas: 9
+  replicas: 8
   selector: { matchLabels: { app: prequal-backend, tier: medium } }
   template:
     metadata: { labels: { app: prequal-backend, tier: medium } }
@@ -96,15 +96,15 @@ spec:
           ports: [{ containerPort: 3000 }, { containerPort: 9901 }]
           readinessProbe: { httpGet: { path: /healthz, port: 3000 }, periodSeconds: 2 }
           resources:
-            requests: { cpu: 50m, memory: 256Mi }
-            limits: { cpu: 50m, memory: 256Mi }
+            requests: { cpu: 200m, memory: 256Mi }
+            limits: { cpu: 200m, memory: 256Mi }
           volumeMounts: [{ name: responder, mountPath: /etc/envoy/responder.yaml, subPath: responder.yaml }]
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata: { name: backend-slow, namespace: prequal }
 spec:
-  replicas: 6
+  replicas: 5
   selector: { matchLabels: { app: prequal-backend, tier: slow } }
   template:
     metadata: { labels: { app: prequal-backend, tier: slow } }
@@ -139,6 +139,6 @@ spec:
           ports: [{ containerPort: 3000 }, { containerPort: 9901 }]
           readinessProbe: { httpGet: { path: /healthz, port: 3000 }, periodSeconds: 2 }
           resources:
-            requests: { cpu: 50m, memory: 256Mi }
-            limits: { cpu: 50m, memory: 256Mi }
+            requests: { cpu: 200m, memory: 256Mi }
+            limits: { cpu: 200m, memory: 256Mi }
           volumeMounts: [{ name: responder, mountPath: /etc/envoy/responder.yaml, subPath: responder.yaml }]
