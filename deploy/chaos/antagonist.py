@@ -2,8 +2,9 @@
 """Realistic CPU antagonist: each backend pod runs an independent ON/OFF process
 (exponential dwells, ~25% duty) so at any instant a fluctuating random subset is
 contended -- the "cracks of spare capacity" Prequal exploits. ON = one stress-ng
-CPU worker injected into the `service` container via a per-pod Chaos Mesh
-StressChaos; OFF removes it. The schedule is seeded by sorted pod *index* (not
+worker at LOAD% injected into the `service` container's cgroup (= its pinned core
+in the multi-node profile, leaving the service its allocation floor) via a per-pod
+Chaos Mesh StressChaos; OFF removes it. The schedule is seeded by sorted pod *index* (not
 name), so the same --seed yields an identical contention timeline on every box,
 keeping a cross-box policy comparison apples-to-apples. Launch in the background
 alongside run_k8s.py; it waits for the pods, then drives the schedule and deletes
@@ -22,8 +23,8 @@ NS = "prequal"
 SELECTOR = "app=prequal-backend"
 MEAN_ON = 30.0  # mean busy dwell (s)
 MEAN_OFF = 90.0  # mean idle dwell (s)  -> duty = ON/(ON+OFF) = 25%
-WORKERS = 1  # stress-ng cpu workers per active pod (~1 core of contention)
-LOAD = 100  # per-worker load %
+WORKERS = 1  # stress-ng cpu workers per active pod
+LOAD = 40  # per-worker load %: the co-tenant's share of the pinned core (service floor = 60%)
 DUTY = MEAN_ON / (MEAN_ON + MEAN_OFF)
 DEVNULL = subprocess.DEVNULL
 
