@@ -133,6 +133,20 @@ def port_forward(target, *ports):
         proc.terminate()
 
 
+def wait_fleet(expected, timeout=240):
+    """wait_healthy() gates healthy == total and stability; re-poll it until the
+    ingress STRICT_DNS has also resolved the full fleet, so the first rep cannot
+    run against a partial member set."""
+    deadline = time.monotonic() + timeout
+    while True:
+        total = wait_healthy()
+        if total >= expected:
+            return total
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"fleet never fully resolved: {total}/{expected}")
+        time.sleep(2)
+
+
 def nighthawk_json():
     """Run the Nighthawk Job and return its result object from the pod logs."""
     kubectl("delete", "job", "nighthawk", "--ignore-not-found")
@@ -187,8 +201,8 @@ def run(policy, profile, reps):
         kubectl("rollout", "status", f"deploy/{dep}", "--timeout=120s")
 
     with port_forward("svc/ingress", "9901:9901"):
-        replicas = wait_healthy()
         pool = backend_pool_cores()
+        replicas = wait_fleet(int(pool))
         for i in range(reps):
             dest = out_dir / f"rep{i:02d}" if reps > 1 else out_dir
             dest.mkdir(parents=True, exist_ok=True)
