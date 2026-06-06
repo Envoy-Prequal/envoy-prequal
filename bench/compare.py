@@ -11,7 +11,7 @@ from pathlib import Path
 RESULTS = Path(__file__).resolve().parent / "results"
 PCTS = ["p50", "p95", "p99", "p999"]
 LATENCY = "benchmark_http_client.request_to_response"
-COLS = ["policy", "date", "sent", "non_2xx", *PCTS, "reps", "cpu%"]
+COLS = ["policy", "date", "rps", "sent", "non_2xx", *PCTS, "reps", "cpu%"]
 Z95 = 1.96  # normal z-score for a 95% confidence interval
 TIMESTAMP = "%Y%m%dT%H%M%SZ"  # run-dir suffix written by the drivers
 
@@ -37,6 +37,16 @@ def ident(name):
         return name, "-"
 
 
+def exec_duration(summary_path):
+    """Actual load duration (s) from the rep's nighthawk.json; 0 if unavailable."""
+    nighthawk = summary_path.parent / "nighthawk.json"
+    if nighthawk.exists():
+        for result in json.loads(nighthawk.read_text()).get("results", []):
+            if result.get("name") == "global":
+                return float(str(result.get("execution_duration", "0s")).rstrip("s"))
+    return 0.0
+
+
 def load(run_dir):
     policy, date = ident(run_dir.name)
     paths = sorted(run_dir.glob("rep*/summary.json")) or [run_dir / "summary.json"]
@@ -44,15 +54,21 @@ def load(run_dir):
         return {"policy": policy, "date": date, **{col: "errored" for col in COLS[2:]}}
 
     summaries = [json.loads(p.read_text()) for p in paths]
-    sent = sum(s["counters"].get("upstream_rq_total", 0) for s in summaries)
+    totals = [s["counters"].get("upstream_rq_total", 0) for s in summaries]
     ok = sum(s["counters"].get("benchmark.http_2xx", 0) for s in summaries)
     latencies = [s["statistics"][LATENCY]["percentiles_ms"] for s in summaries]
     cpu = [s["backend_cpu"]["pct_pool"] for s in summaries if "backend_cpu" in s]
+    rps = [
+        total / dur
+        for total, dur in zip(totals, (exec_duration(p) for p in paths))
+        if dur
+    ]
     return {
         "policy": policy,
         "date": date,
-        "sent": sent,
-        "non_2xx": sent - ok,
+        "rps": mean_ci([round(r, 1) for r in rps]) if rps else "-",
+        "sent": sum(totals),
+        "non_2xx": sum(totals) - ok,
         **{p: mean_ci([lat.get(p, 0) for lat in latencies]) for p in PCTS},
         "reps": len(summaries),
         "cpu%": mean_ci(cpu) if cpu else "-",
@@ -60,16 +76,7 @@ def load(run_dir):
 
 
 def main():
-    dirs = sorted(
-        d
-        for d in RESULTS.iterdir()
-        if d.is_dir()
-        and (
-            (d / "summary.json").exists()
-            or (d / "error.log").exists()
-            or any(d.glob("rep*/summary.json"))
-        )
-    )
+    dirs = sorted(d for d in RESULTS.iterdir() if d.is_dir())
     if not dirs:
         print("no results in bench/results/")
         return 1
