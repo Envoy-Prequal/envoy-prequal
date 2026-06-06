@@ -21,12 +21,11 @@ ROOT = Path(__file__).resolve().parent.parent
 DEPLOY = ROOT / "deploy"
 ENVOY = ROOT / "envoy"
 TAG = "dev"
-# Replica CPU is the criterion's denominator (>70%). Read it from the node's Burstable
-# cgroup slice -- all backend pods, the only Burstable QoS -- which is ground truth under
-# load, unlike metrics-server. Available pool = node allocatable minus the Guaranteed
-# pods (ingress + nighthawk, 2 exclusive cores each). Single-node-per-box assumption.
-BURSTABLE = Path("/sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/cpu.stat")
-GUARANTEED_CORES = 4.0
+# Replica CPU is the criterion's denominator (>70%). Each backend `service` container
+# is pinned to its own exclusive core (Guaranteed, integer CPU), so the pool is one
+# core per replica and usage comes from the kubelet Summary API of the backend nodes
+# -- cumulative counters that work across nodes, unlike a local cgroup path or
+# metrics-server (which reads ~0 under load).
 
 
 def sh(*args, **kwargs):
@@ -37,33 +36,56 @@ def kubectl(*args, **kwargs):
     return sh("kubectl", "-n", NS, *args, **kwargs)
 
 
-def cpu_cores(quantity):
-    """Parse a k8s CPU quantity ('2', '500m') to cores."""
-    quantity = quantity.strip()
-    return int(quantity[:-1]) / 1000 if quantity.endswith("m") else float(quantity)
-
-
 def backend_cpu_usec():
-    """Cumulative CPU-microseconds used by all backend (Burstable) pods; None if unreadable."""
+    """Cumulative CPU-microseconds of every backend `service` container, summed via
+    the kubelet Summary API of each backend node; None if unavailable."""
     try:
-        for line in BURSTABLE.read_text(encoding="utf-8").splitlines():
-            if line.startswith("usage_usec"):
-                return int(line.split()[1])
-    except OSError:
+        nodes = kubectl(
+            "get",
+            "nodes",
+            "-l",
+            "prequal/role=backend",
+            "-o",
+            "jsonpath={.items[*].metadata.name}",
+            capture_output=True,
+        ).stdout.split()
+        total = 0
+        for node in nodes:
+            summary = json.loads(
+                kubectl(
+                    "get",
+                    "--raw",
+                    f"/api/v1/nodes/{node}/proxy/stats/summary",
+                    capture_output=True,
+                ).stdout
+            )
+            for pod in summary.get("pods", []):
+                if pod["podRef"]["namespace"] != NS:
+                    continue
+                for container in pod.get("containers", []):
+                    if container["name"] == "service":
+                        total += (
+                            container.get("cpu", {}).get("usageCoreNanoSeconds", 0)
+                            // 1000
+                        )
+        return total or None
+    except (subprocess.CalledProcessError, ValueError, KeyError):
         return None
-    return None
 
 
 def backend_pool_cores():
-    """Cores available to the Burstable backend pool = node allocatable - Guaranteed pods."""
-    alloc = kubectl(
+    """One exclusively pinned core per running backend replica."""
+    pods = kubectl(
         "get",
-        "nodes",
+        "pods",
+        "-l",
+        "app=prequal-backend",
+        "--field-selector=status.phase=Running",
         "-o",
-        "jsonpath={.items[0].status.allocatable.cpu}",
+        "name",
         capture_output=True,
-    ).stdout
-    return cpu_cores(alloc) - GUARANTEED_CORES
+    ).stdout.split()
+    return float(len(pods))
 
 
 def build():
