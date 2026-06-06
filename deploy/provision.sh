@@ -5,8 +5,7 @@
 # The join token lives on the server at /var/lib/rancher/k3s/server/node-token (root-only).
 #
 # Kernel changes (SMT-off, module loads) are EPHEMERAL — they revert on reboot, so
-# re-run this after any reboot. Everything is applied before k3s starts (clean bring-up,
-# no veth/addrtype/tcp/CoreDNS cascade).
+# re-run this after any reboot. Everything is applied before k3s starts.
 set -euo pipefail
 
 ROLE=${1:-server}   # server (default) | agent
@@ -18,14 +17,14 @@ ip route show default | grep -q . || ip route add default via 10.10.2.80
 resolvectl dns eno2 2>/dev/null | grep -qE '([0-9]{1,3}\.){3}[0-9]' || resolvectl dns eno2 1.1.1.1
 
 K3S_VERSION=v1.35.5+k3s1
-NERDCTL_VERSION=2.0.3              # match daisy's `nerdctl --version` if it differs
+NERDCTL_VERSION=2.0.3              # keep one version across the fleet
 KUBE_OWNER=${SUDO_USER:-root}     # the root install leaves k3s.yaml root-only; hand it to
                                   # the login user so non-root kubectl / run_k8s.py work
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)"; exit 1; }
 
-echo "== 1/5 disable SMT (ephemeral; before k3s so cpu-manager pins 12 real cores) =="
+echo "== 1/5 disable SMT (ephemeral; before k3s so the CPU manager sees physical cores) =="
 [ -w /sys/devices/system/cpu/smt/control ] && echo off >/sys/devices/system/cpu/smt/control
 
 echo "== 2/5 load netfilter modules this kernel won't auto-load (ephemeral) =="
@@ -86,7 +85,7 @@ if [ "$ROLE" = server ]; then
   kubectl -n kube-system rollout restart deploy/coredns >/dev/null   # re-attempt now that kube-proxy
   kubectl -n kube-system rollout status deploy/coredns --timeout=120s  # rules exist → confirms DNS works
   kubectl get node -o jsonpath='node={.items[0].metadata.name} cap={.items[0].status.capacity.cpu} alloc={.items[0].status.allocatable.cpu}'
-  echo "  nproc=$(nproc) (expect 12); kubeconfig owner=$(stat -c %U /etc/rancher/k3s/k3s.yaml)"
+  echo "  nproc=$(nproc) (physical cores, SMT off); kubeconfig owner=$(stat -c %U /etc/rancher/k3s/k3s.yaml)"
   echo "  then label roles: kubectl label node <client> prequal/role=client && kubectl label node <backend...> prequal/role=backend"
 else
   echo "== 5/5 verify (agent) =="

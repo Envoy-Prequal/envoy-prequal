@@ -1,6 +1,6 @@
-# Ingress Envoy running the Prequal LB module. Guaranteed QoS (requests==limits,
-# integer cpu) so CPU-manager-static pins it to exclusive cores, off the backend
-# pool. The `ingress-envoy` (rendered per policy) and `prequal` ConfigMaps are
+# Ingress Envoy running the load-balancing policy under test. Guaranteed QoS with
+# integer CPU, so the static CPU manager gives it exclusive cores isolated from the
+# backends. The `ingress-envoy` (rendered per policy) and `prequal` ConfigMaps are
 # created by run_k8s.py.
 apiVersion: v1
 kind: Service
@@ -20,7 +20,7 @@ spec:
   template:
     metadata: { labels: { app: prequal-ingress } }
     spec:
-      nodeSelector: { prequal/role: client }  # client box: LB + load generator only
+      nodeSelector: { prequal/role: client }  # keep the LB off the backend nodes
       volumes:
         - { name: envoy, configMap: { name: ingress-envoy } }
         - { name: prequal, configMap: { name: prequal } }

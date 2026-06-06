@@ -21,11 +21,11 @@ ROOT = Path(__file__).resolve().parent.parent
 DEPLOY = ROOT / "deploy"
 ENVOY = ROOT / "envoy"
 TAG = "dev"
-# Replica CPU is the criterion's denominator (>70%). Each backend `service` container
-# is pinned to its own exclusive core (Guaranteed, integer CPU), so the pool is one
-# core per replica and usage comes from the kubelet Summary API of the backend nodes
-# -- cumulative counters that work across nodes, unlike a local cgroup path or
-# metrics-server (which reads ~0 under load).
+# Backend CPU is read from the kubelet Summary API of each backend node: cumulative
+# per-container counters that stay accurate under load (metrics-server does not) and
+# work across nodes. Every backend `service` container is pinned to one exclusive
+# core, so the available pool equals the running replica count. Reps averaging below
+# 70% pool utilization are flagged in the run log.
 
 
 def sh(*args, **kwargs):

@@ -1,11 +1,9 @@
-# Backend tiers, pinned multi-node profile: 14 fast / 8 medium / 5 slow = 27 replicas,
-# 9 per backend node (topology spread keeps the tier mix uniform per node). Each pod is
-# Guaranteed QoS with `service` at exactly 1 integer CPU, so CPU-manager-static pins it
-# to its own exclusive physical core: the core is the replica's "machine" in the paper's
-# model. Its antagonist is injected INTO that core (per-pod StressChaos into the service
-# cgroup at load=40): the service keeps a >=60% floor when the antagonist is ON and
-# bursts to 100% of its core when it idles -- the "crack of spare capacity". The
-# fractional `responder` floats unpinned in the node's leftover shared CPU.
+# Backend fleet: three work tiers (14 fast / 8 medium / 5 slow) spread evenly across
+# the nodes labeled prequal/role=backend. Pods are Guaranteed QoS with the `service`
+# container at exactly 1 integer CPU, so the kubelet's static CPU manager pins each
+# replica to its own exclusive core; per-replica CPU contention can then be injected
+# into that core (deploy/chaos/antagonist.py). The fractional `responder` sidecar runs
+# on the node's shared cores. The `responder` ConfigMap comes from envoy/responder.yaml.
 apiVersion: v1
 kind: Service
 metadata: { name: backend, namespace: prequal }

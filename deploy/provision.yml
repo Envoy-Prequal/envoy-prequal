@@ -4,8 +4,8 @@
 # Kernel state (SMT, modules) is ephemeral -- re-run this after any reboot.
 #
 #   ansible-playbook -i deploy/inventory.ini deploy/provision.yml -K
-#       -e reset_agents=true    # DESTRUCTIVE: k3s-uninstall.sh on agents first
-#                               # (turns old single-node boxes into join-ready ones)
+#       -e reset_agents=true    # DESTRUCTIVE: runs k3s-uninstall.sh on agents first,
+#                               # wiping any existing cluster state AND its container images
 #
 # Images are built per code change, not per provision -- on each box that needs one:
 #   sudo python3 ~/19b/bench/run_k8s.py build
@@ -24,9 +24,9 @@
   gather_facts: false
   become: true
   vars:
-    server_ip: 10.10.2.5 # daisy, as reachable from the agents
+    server_ip: 10.10.2.5 # the [server] host's address as reachable from the agents
   tasks:
-    - name: Reset old single-node cluster (only with -e reset_agents=true)
+    - name: Reset any existing k3s install (only with -e reset_agents=true)
       ansible.builtin.command: /usr/local/bin/k3s-uninstall.sh
       args: { removes: /usr/local/bin/k3s-uninstall.sh }
       when: reset_agents | default(false) | bool
