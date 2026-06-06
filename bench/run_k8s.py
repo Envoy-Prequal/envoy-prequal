@@ -215,6 +215,14 @@ def run(policy, profile, reps):
             nighthawk = nighthawk_json()
             cpu1, clock1 = backend_cpu_usec(), time.monotonic()
             summary = summarize(nighthawk)
+            summary["duration_s"] = next(
+                (
+                    float(str(r["execution_duration"]).rstrip("s"))
+                    for r in nighthawk["results"]
+                    if r.get("name") == "global" and "execution_duration" in r
+                ),
+                0.0,
+            )
             if cpu0 is not None and cpu1 is not None and pool > 0:
                 cores = (cpu1 - cpu0) / 1e6 / (clock1 - clock0)
                 summary["backend_cpu"] = {
