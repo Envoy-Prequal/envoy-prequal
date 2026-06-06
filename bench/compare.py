@@ -71,7 +71,7 @@ def main():
         print("no results in bench/results/")
         return 1
 
-    rows = [load(d) for d in dirs]
+    rows = sorted((load(d) for d in dirs), key=lambda row: row["date"])
     widths = {
         col: max(len(col), max(len(fmt(row[col])) for row in rows)) for col in COLS
     }
