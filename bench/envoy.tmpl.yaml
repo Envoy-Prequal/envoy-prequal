@@ -33,6 +33,11 @@ static_resources:
       connect_timeout: 1s
       type: STRICT_DNS
       dns_lookup_family: V4_ONLY
+      circuit_breakers:
+        thresholds:
+          - max_connections: 16384
+            max_pending_requests: 16384
+            max_requests: 16384
       load_balancing_policy:
         policies:
 ###LOAD_BALANCING_POLICY###
