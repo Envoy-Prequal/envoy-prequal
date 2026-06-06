@@ -1,67 +1,48 @@
-# DRAFT (untested) — multi-node equivalent of deploy/provision.sh, for when the testbed
-# scales past a few boxes. Runs against all hosts in parallel in one invocation.
-# Inventory: a [testbed] group, e.g.   donald
-#                                       mickey
-#                                       minnie
-# Run:  ansible-playbook -i hosts deploy/provision.yml          (add -e install_chaos=true for the antagonist phase)
-# Kernel changes (SMT, modules) are ephemeral by design — re-run after a reboot.
-- hosts: testbed
+# Thin orchestrator over deploy/provision.sh: Ansible only does ordering and the
+# cross-host plumbing (server join-token -> agents, node labels); the shell script
+# stays the single source of provisioning logic, so the two cannot drift.
+# Kernel state (SMT, modules) is ephemeral -- re-run this after any reboot.
+#
+#   ansible-playbook -i deploy/inventory.ini deploy/provision.yml -K
+#       -e reset_agents=true    # DESTRUCTIVE: k3s-uninstall.sh on agents first
+#                               # (turns old single-node boxes into join-ready ones)
+#
+# Images are built per code change, not per provision -- on each box that needs one:
+#   sudo python3 ~/19b/bench/run_k8s.py build
+- hosts: server
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Provision k3s server (control plane + client box)
+      ansible.builtin.script: provision.sh
+    - name: Read the agent join token
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/k3s/server/node-token
+      register: token
+
+- hosts: agents
+  gather_facts: false
   become: true
   vars:
-    k3s_version: v1.35.5+k3s1
-    nerdctl_version: "2.0.3"
-    install_chaos: false
+    server_ip: 10.10.2.5 # daisy, as reachable from the agents
   tasks:
-    - name: Disable SMT (ephemeral)
-      ansible.builtin.shell: echo off > /sys/devices/system/cpu/smt/control
-      changed_when: false
-
-    - name: Load netfilter modules this kernel won't auto-load (ephemeral)
-      community.general.modprobe:
-        name: "{{ item }}"
-      loop: [veth, xt_addrtype, xt_tcpudp, xt_statistic, xt_recent, xt_multiport, xt_nat]
-
-    - name: Write k3s config
-      ansible.builtin.copy:
-        dest: /etc/rancher/k3s/config.yaml
-        content: |
-          disable:
-            - traefik
-          disable-network-policy: true
-          kubelet-arg:
-            - "cpu-manager-policy=static"
-            - "cpu-manager-policy-options=full-pcpus-only=true"
-            - "reserved-cpus=0"
-            - "kube-reserved=cpu=500m"
-          kube-proxy-arg:
-            - "masquerade-all=true"
-
-    - name: Install k3s
-      ansible.builtin.shell: "curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION={{ k3s_version }} sh -"
-      args:
-        creates: /usr/local/bin/k3s
-
-    - name: Hand the kubeconfig to the login user (else root-only → no non-root kubectl)
-      ansible.builtin.file:
-        path: /etc/rancher/k3s/k3s.yaml
-        owner: "{{ ansible_user }}"
-
-    - name: Install nerdctl-full
-      ansible.builtin.unarchive:
-        src: "https://github.com/containerd/nerdctl/releases/download/v{{ nerdctl_version }}/nerdctl-full-{{ nerdctl_version }}-linux-amd64.tar.gz"
-        dest: /usr/local
-        remote_src: true
-        creates: /usr/local/bin/nerdctl
-
-    - name: Chaos Mesh (antagonist phase)
-      when: install_chaos | bool
-      ansible.builtin.shell: |
-        helm repo add chaos-mesh https://charts.chaos-mesh.org && helm repo update
-        helm upgrade --install chaos-mesh chaos-mesh/chaos-mesh -n chaos-mesh --create-namespace \
-          --set chaosDaemon.runtime=containerd --set chaosDaemon.socketPath=/run/k3s/containerd/containerd.sock
+    - name: Reset old single-node cluster (only with -e reset_agents=true)
+      ansible.builtin.command: /usr/local/bin/k3s-uninstall.sh
+      args: { removes: /usr/local/bin/k3s-uninstall.sh }
+      when: reset_agents | default(false) | bool
+    - name: Provision k3s agent (backend box)
+      ansible.builtin.script: provision.sh agent
       environment:
-        KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+        K3S_URL: "https://{{ server_ip }}:6443"
+        K3S_TOKEN: "{{ hostvars[groups['server'][0]].token.content | b64decode | trim }}"
 
-    - name: Wait for node Ready
-      ansible.builtin.command: k3s kubectl wait --for=condition=Ready node --all --timeout=120s
+- hosts: server
+  gather_facts: false
+  become: false # the kubeconfig is user-owned after provisioning
+  tasks:
+    - name: Wait for every node, then label client/backend roles
+      ansible.builtin.shell: |
+        kubectl wait --for=condition=Ready node --all --timeout=180s
+        kubectl label node --overwrite {{ inventory_hostname }} prequal/role=client
+        kubectl label node --overwrite {{ groups['agents'] | join(' ') }} prequal/role=backend
       changed_when: false
