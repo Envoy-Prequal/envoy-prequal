@@ -2,6 +2,7 @@
 """Print a comparison table across runs in bench/results/. A run dir holds either a
 single summary.json or repNN/ subdirs, aggregated as mean±95% CI across reps."""
 
+import datetime as dt
 import json
 import statistics
 import sys
@@ -10,8 +11,9 @@ from pathlib import Path
 RESULTS = Path(__file__).resolve().parent / "results"
 PCTS = ["p50", "p95", "p99", "p999"]
 LATENCY = "benchmark_http_client.request_to_response"
-COLS = ["run", "sent", "non_2xx", *PCTS, "reps", "cpu%"]
+COLS = ["policy", "date", "sent", "non_2xx", *PCTS, "reps", "cpu%"]
 Z95 = 1.96  # normal z-score for a 95% confidence interval
+TIMESTAMP = "%Y%m%dT%H%M%SZ"  # run-dir suffix written by the drivers
 
 
 def fmt(value):
@@ -25,10 +27,21 @@ def mean_ci(values):
     return f"{statistics.mean(values):.1f}±{half:.1f}"
 
 
+def ident(name):
+    """Split '<policy>-<profile>-<timestamp>' into a policy and readable date."""
+    try:
+        policy, _profile, ts = name.rsplit("-", 2)
+        date = dt.datetime.strptime(ts, TIMESTAMP).strftime("%Y-%m-%d %H:%M")
+        return policy, date
+    except ValueError:
+        return name, "-"
+
+
 def load(run_dir):
+    policy, date = ident(run_dir.name)
     paths = sorted(run_dir.glob("rep*/summary.json")) or [run_dir / "summary.json"]
     if not paths[0].exists():
-        return {"run": run_dir.name, **{col: "errored" for col in COLS[1:]}}
+        return {"policy": policy, "date": date, **{col: "errored" for col in COLS[2:]}}
 
     summaries = [json.loads(p.read_text()) for p in paths]
     sent = sum(s["counters"].get("upstream_rq_total", 0) for s in summaries)
@@ -36,7 +49,8 @@ def load(run_dir):
     latencies = [s["statistics"][LATENCY]["percentiles_ms"] for s in summaries]
     cpu = [s["backend_cpu"]["pct_pool"] for s in summaries if "backend_cpu" in s]
     return {
-        "run": run_dir.name,
+        "policy": policy,
+        "date": date,
         "sent": sent,
         "non_2xx": sent - ok,
         **{p: mean_ci([lat.get(p, 0) for lat in latencies]) for p in PCTS},
