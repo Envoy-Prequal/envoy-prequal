@@ -1,30 +1,31 @@
-// Public API has no in-tree callers yet; the selector lands in a later issue.
-#![allow(dead_code)]
-
-use crate::hcl::{Partition, rif_threshold, select_by_hcl};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProbeEntry {
   pub replica_idx: u32,
   pub rif: u32,
-  pub latency: Duration,
+  pub latency_us: u32,
   pub received_at: Instant,
-  uses: u32,
-  budget: u32,
+  uses_left: u32,
 }
 
 impl ProbeEntry {
-  pub fn new(replica_idx: u32, rif: u32, latency: Duration, received_at: Instant) -> Self {
+  pub fn new(replica_idx: u32, rif: u32, latency_us: u32, received_at: Instant) -> Self {
     Self {
       replica_idx,
       rif,
-      latency,
+      latency_us,
       received_at,
-      uses: 0,
-      budget: 0,
+      uses_left: 0,
     }
   }
+}
+
+/// Which side of the RIF quantile boundary the HCL pick fell on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Partition {
+  Hot,
+  Cold,
 }
 
 /// Evictions performed during one `on_query` call, returned so the caller can
@@ -59,11 +60,12 @@ pub struct ProbePool {
   max_size: usize,
   max_age: Duration,
   b_reuse: f32,
-  b_reuse_acc: f32,
+  b_reuse_remainder: f32,
   r_remove: f32,
-  r_remove_acc: f32,
+  r_remove_remainder: f32,
   q_rif: f32,
   next_eviction_rule: EvictionRule,
+  lower_bound_received_at: Instant,
 }
 
 impl ProbePool {
@@ -78,11 +80,12 @@ impl ProbePool {
       max_size,
       max_age,
       b_reuse,
-      b_reuse_acc: 0.0,
+      b_reuse_remainder: 0.0,
       r_remove,
-      r_remove_acc: 0.0,
+      r_remove_remainder: 0.0,
       q_rif,
       next_eviction_rule: EvictionRule::Oldest,
+      lower_bound_received_at: Instant::now(),
     }
   }
 
@@ -98,28 +101,28 @@ impl ProbePool {
       .iter()
       .position(|p| p.replica_idx == e.replica_idx)
     {
-      if self.entries[pos].received_at >= e.received_at {
-        return false;
+      if self.entries[pos].received_at < e.received_at {
+        e.uses_left = self.next_budget();
+        self.entries[pos] = e;
       }
-      self.entries.remove(pos);
+      return false;
     }
-
-    e.uses = 0;
-    e.budget = self.next_budget();
 
     let mut evicted = false;
     if self.entries.len() >= self.max_size {
       self.remove_oldest();
       evicted = true;
     }
+
+    e.uses_left = self.next_budget();
     self.entries.push(e);
     evicted
   }
 
   /// Records that the caller selected `replica_idx` to serve a query. Bumps
   /// the probe's RIF by one (paper §4 self-send compensation: the new query
-  /// is now in flight on that replica) and increments its use count. Returns
-  /// `Some(true)` if the probe reached its reuse limit and was evicted,
+  /// is now in flight on that replica) and decrements its remaining budget.
+  /// Returns `Some(true)` if the probe reached its reuse limit and was evicted,
   /// `Some(false)` if it survived, or `None` if no probe for `replica_idx`
   /// exists in the pool.
   ///
@@ -130,11 +133,11 @@ impl ProbePool {
       .iter()
       .position(|p| p.replica_idx == replica_idx)?;
     let entry = &mut self.entries[pos];
-    entry.uses += 1;
     entry.rif += 1;
-    let evicted = entry.uses >= entry.budget;
+    entry.uses_left -= 1;
+    let evicted = entry.uses_left == 0;
     if evicted {
-      self.entries.remove(pos);
+      self.entries.swap_remove(pos);
     }
     Some(evicted)
   }
@@ -174,65 +177,19 @@ impl ProbePool {
   }
 
   fn next_budget(&mut self) -> u32 {
-    let floor = self.b_reuse.floor();
-    let frac = self.b_reuse - floor;
-    self.b_reuse_acc += frac;
-
-    if self.b_reuse_acc >= 1.0 {
-      self.b_reuse_acc -= 1.0;
-      floor as u32 + 1
-    } else {
-      floor as u32
-    }
+    let budget = self.b_reuse + self.b_reuse_remainder;
+    let floor = budget.floor();
+    self.b_reuse_remainder = budget - floor;
+    floor as u32
   }
 
   /// Compute the next number of probes to evict.
   /// Uses dithering for fractional rates
   fn next_remove_count(&mut self) -> u32 {
-    let floor = self.r_remove.floor();
-    let frac = self.r_remove - floor;
-    self.r_remove_acc += frac;
-
-    if self.r_remove_acc >= 1.0 {
-      self.r_remove_acc -= 1.0;
-      floor as u32 + 1
-    } else {
-      floor as u32
-    }
-  }
-
-  /// Evict probes that have been received too long ago.
-  /// Prequal eviction mechanism III.
-  fn evict_expired(&mut self, now: Instant) -> u32 {
-    let before = self.entries.len();
-    self
-      .entries
-      .retain(|p| now.duration_since(p.received_at) < self.max_age);
-    (before - self.entries.len()) as u32
-  }
-
-  /// Removes the entry with the smallest `received_at`. Used by both the FIFO
-  /// size-cap eviction in `push` and the "oldest" alternation rule in
-  /// `evict_per_query`. Scans linearly rather than taking `entries[0]` because
-  /// async probe arrival can deliver responses out of receipt order, so
-  /// insertion order is not a safe proxy for age.
-  fn remove_oldest(&mut self) {
-    if let Some(pos) = self
-      .entries
-      .iter()
-      .enumerate()
-      .min_by_key(|(_, p)| p.received_at)
-      .map(|(i, _)| i)
-    {
-      self.entries.remove(pos);
-    }
-  }
-
-  /// Drops all entries for `replica_idx`. Called when Envoy removes the host
-  /// from the cluster so the selector cannot pick a replica that no longer
-  /// exists.
-  pub fn remove_replica(&mut self, replica_idx: u32) {
-    self.entries.retain(|p| p.replica_idx != replica_idx);
+    let count = self.r_remove + self.r_remove_remainder;
+    let floor = count.floor();
+    self.r_remove_remainder = count - floor;
+    floor as u32
   }
 
   fn evict_per_query(&mut self) -> (u32, u32) {
@@ -260,34 +217,164 @@ impl ProbePool {
     (oldest, worst)
   }
 
-  pub fn select_replica(&self) -> Option<(u32, Partition)> {
-    if self.entries.is_empty() {
-      None
-    } else {
-      let (entry, partition) = select_by_hcl(&self.entries, self.q_rif);
-      Some((entry.replica_idx, partition))
+  /// Evict probes that have been received too long ago. Returns how many were
+  /// dropped. Skips the scan when the oldest known probe is still within
+  /// `max_age` (tracked via `lower_bound_received_at`).
+  /// Prequal eviction mechanism III.
+  fn evict_expired(&mut self, now: Instant) -> u32 {
+    if now.duration_since(self.lower_bound_received_at) < self.max_age {
+      return 0;
+    }
+
+    let before = self.entries.len();
+    self
+      .entries
+      .retain(|p| now.duration_since(p.received_at) < self.max_age);
+
+    self.lower_bound_received_at = self
+      .entries
+      .iter()
+      .min_by_key(|p| p.received_at)
+      .map_or(now, |p| p.received_at);
+
+    (before - self.entries.len()) as u32
+  }
+
+  /// Removes the entry with the smallest `received_at`. Used by both the FIFO
+  /// size-cap eviction in `push` and the "oldest" alternation rule in
+  /// `evict_per_query`. Scans linearly rather than taking `entries[0]` because
+  /// async probe arrival can deliver responses out of receipt order, so
+  /// insertion order is not a safe proxy for age.
+  fn remove_oldest(&mut self) {
+    if let Some(pos) = self
+      .entries
+      .iter()
+      .enumerate()
+      .min_by_key(|(_, p)| p.received_at)
+      .map(|(i, _)| i)
+    {
+      self.lower_bound_received_at = self.entries[pos].received_at;
+      self.entries.swap_remove(pos);
     }
   }
 
+  /// Drops all entries for `replica_idx`. Called when Envoy removes the host
+  /// from the cluster so the selector cannot pick a replica that no longer
+  /// exists.
+  pub fn remove_replica(&mut self, replica_idx: u32) {
+    if let Some(pos) = self
+      .entries
+      .iter()
+      .position(|p| p.replica_idx == replica_idx)
+    {
+      self.entries.swap_remove(pos);
+    }
+  }
+
+  /// Selects a replica via hot/cold lexical (HCL), returning the chosen
+  /// replica index and which partition it came from. `None` on an empty pool.
+  pub fn select_replica(&mut self) -> Option<(u32, Partition)> {
+    if self.entries.is_empty() {
+      return None;
+    }
+    let (pos, partition) = self.select_by_hcl(self.q_rif)?;
+    Some((self.entries[pos].replica_idx, partition))
+  }
+
   /// RIF value at the configured `q_rif` boundary, or `None` on an empty pool.
-  /// Exposed for the observability gauges.
+  /// Probes with `rif > threshold` are hot, the rest cold. Exposed for the
+  /// observability gauges and kept consistent with `get_hot_cold`.
   pub fn rif_threshold(&self) -> Option<u32> {
-    rif_threshold(&self.entries, self.q_rif)
+    if self.entries.is_empty() {
+      return None;
+    }
+    let mut rifs: Vec<u32> = self.entries.iter().map(|e| e.rif).collect();
+    rifs.sort_unstable();
+
+    let mut boundary_index = (rifs.len() as f32 * self.q_rif).floor() as usize;
+    if boundary_index == 0 {
+      // All hot: threshold below the minimum so every probe counts as hot.
+      return Some(rifs[0].saturating_sub(1));
+    }
+    while boundary_index < rifs.len() && rifs[boundary_index] == rifs[boundary_index - 1] {
+      boundary_index += 1;
+    }
+    // Largest cold RIF: hot probes are exactly those with `rif > threshold`.
+    Some(rifs[boundary_index - 1])
   }
 
   fn remove_worst_hcl(&mut self) {
     if self.entries.is_empty() {
       return;
     }
-    let worst_replica_idx =
-      crate::hcl::select_by_inverse_hcl(&self.entries, self.q_rif).replica_idx;
 
-    if let Some(pos) = self
-      .entries
-      .iter()
-      .position(|p| p.replica_idx == worst_replica_idx)
+    if let Some(pos) = self.select_by_inverse_hcl(self.q_rif) {
+      self.entries.swap_remove(pos);
+    }
+  }
+
+  /// Sorts `entries` ascending by RIF and returns the boundary index splitting
+  /// cold (`entries[..boundary]`) from hot (`entries[boundary..]`). Ties at the
+  /// boundary are pushed up so equal-RIF probes land on the same side.
+  fn get_hot_cold(&mut self, q_rif: f32) -> usize {
+    if self.entries.is_empty() {
+      return 0;
+    }
+
+    self.entries.sort_unstable_by_key(|a| a.rif);
+    let mut boundary_index: usize = (self.entries.len() as f32 * q_rif).floor() as usize;
+
+    // Make sure ties are considered
+    if boundary_index == 0 {
+      return 0;
+    }
+    while boundary_index < self.entries.len()
+      && self.entries[boundary_index].rif == self.entries[boundary_index - 1].rif
     {
-      self.entries.remove(pos);
+      boundary_index += 1;
+    }
+    boundary_index
+  }
+
+  fn select_by_hcl(&mut self, q_rif: f32) -> Option<(usize, Partition)> {
+    if self.entries.is_empty() {
+      return None;
+    }
+    let boundary_index = self.get_hot_cold(q_rif);
+
+    if boundary_index == 0 {
+      // "if all probes in the pool are hot, then the one with lowest RIF is chosen"
+      Some((0, Partition::Hot))
+    } else {
+      // "otherwise, the cold probe with the lowest latency is chosen.
+      let pos = self.entries[.. boundary_index]
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, a)| a.latency_us)
+        .unwrap()
+        .0;
+      Some((pos, Partition::Cold))
+    }
+  }
+
+  fn select_by_inverse_hcl(&mut self, q_rif: f32) -> Option<usize> {
+    if self.entries.is_empty() {
+      return None;
+    }
+    let boundary_index = self.get_hot_cold(q_rif);
+
+    if boundary_index < self.entries.len() {
+      // If there are hot probes, we want to evict the worst hot probe (highest RIF)
+      Some(self.entries.len() - 1)
+    } else {
+      // If no hot probes, we evict the worst cold probe (highest latency)
+      let pos = self.entries[.. boundary_index]
+        .iter()
+        .enumerate()
+        .max_by_key(|&(_, a)| a.latency_us)
+        .unwrap()
+        .0;
+      Some(pos)
     }
   }
 }
@@ -296,8 +383,8 @@ impl ProbePool {
 mod tests {
   use super::*;
 
-  fn entry(replica: u32, rif: u32, latency_ms: u64, at: Instant) -> ProbeEntry {
-    ProbeEntry::new(replica, rif, Duration::from_millis(latency_ms), at)
+  fn entry(replica: u32, rif: u32, latency_us: u32, at: Instant) -> ProbeEntry {
+    ProbeEntry::new(replica, rif, latency_us, at)
   }
 
   fn pool(max_size: usize, b_reuse: f32, r_remove: f32) -> ProbePool {
@@ -321,7 +408,7 @@ mod tests {
 
   #[test]
   fn select_replica_empty_pool_returns_none() {
-    let p = pool(4, 100.0, 0.0);
+    let mut p = pool(4, 100.0, 0.0);
     assert_eq!(p.select_replica(), None);
   }
 
@@ -451,5 +538,25 @@ mod tests {
     let r = p.on_query(t + Duration::from_millis(2), Some(1));
     assert!(p.is_empty()); // budget=2 reached
     assert_eq!(r.reuse_budget, 1);
+  }
+
+  #[test]
+  fn basic_hcl_hot_test() {
+    let mut p = pool(4, 1.0, 0.0); // max_age = 100ms
+    let t = Instant::now();
+    p.push(entry(0, 100, 20, t));
+    p.push(entry(1, 50, 20, t));
+    let (selected, _) = p.select_by_hcl(0.5).unwrap();
+    assert_eq!(1, p.entries[selected].replica_idx);
+  }
+
+  #[test]
+  fn basic_hcl_cold_test() {
+    let mut p = pool(4, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(entry(0, 100, 5, t));
+    p.push(entry(1, 50, 20, t));
+    let (selected, _) = p.select_by_hcl(1.0).unwrap();
+    assert_eq!(0, p.entries[selected].replica_idx);
   }
 }

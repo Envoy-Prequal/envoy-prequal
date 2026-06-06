@@ -1,5 +1,4 @@
-use crate::hcl::Partition;
-use crate::probe_pool::{EvictReport, ProbePool};
+use crate::probe_pool::{EvictReport, Partition, ProbePool};
 use crate::prober::ProberContext;
 use envoy_proxy_dynamic_modules_rust_sdk::{
   EnvoyCounterId,

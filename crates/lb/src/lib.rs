@@ -1,7 +1,6 @@
 #![allow(unpredictable_function_pointer_comparisons)]
 
 mod config;
-mod hcl;
 mod metrics;
 pub mod probe_pool;
 mod prober;

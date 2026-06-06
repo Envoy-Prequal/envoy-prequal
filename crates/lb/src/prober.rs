@@ -57,7 +57,7 @@ struct Replica {
 
 struct ProbeResult {
   rif: usize,
-  latency_us: f64,
+  latency_us: u32,
   replica: Replica,
   rtt_us: u64, // prober-observed round trip, distinct from the responder's latency_us
 }
@@ -157,7 +157,7 @@ fn record_probe_success(
   let entry = ProbeEntry::new(
     probe_result.replica.index as u32,
     probe_result.rif as u32,
-    Duration::from_micros(probe_result.latency_us as u64),
+    probe_result.latency_us,
     Instant::now(),
   );
   let evicted = probe_pool
@@ -192,7 +192,7 @@ async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
 
   Ok(ProbeResult {
     rif: payload.rif as usize,
-    latency_us: payload.latency_us as f64,
+    latency_us: payload.latency_us,
     replica: replica.clone(),
     rtt_us,
   })
