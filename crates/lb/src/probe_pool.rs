@@ -235,7 +235,7 @@ impl ProbePool {
       self.entries.swap_remove(pos);
     }
   }
-
+  
   fn partition_cold_hot(&mut self, rif_threshold: u32) -> usize {
     if self.entries.is_empty() {
       return 0;
@@ -245,25 +245,19 @@ impl ProbePool {
     let mut boundary_index = 0;
     let mut upper = self.entries.len() - 1;
     loop {
-      while self.entries[upper].rif > rif_threshold {
-        if upper == boundary_index {
-          return boundary_index;
-        }
+      while boundary_index <= upper && self.entries[upper].rif > rif_threshold {
         upper -= 1;
       }
-      while self.entries[boundary_index].rif <= rif_threshold {
+      while boundary_index <= upper && self.entries[boundary_index].rif <= rif_threshold {
         boundary_index += 1;
-        if boundary_index >= upper {
-          return boundary_index;
-        }
+      }
+      if boundary_index >= upper {
+        return boundary_index;
       }
 
       self.entries.swap(boundary_index, upper);
       boundary_index += 1;
       upper -= 1;
-      if upper < boundary_index {
-        return boundary_index;
-      }
     }
   }
 
