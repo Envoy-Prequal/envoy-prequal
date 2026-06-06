@@ -21,6 +21,12 @@ ROOT = Path(__file__).resolve().parent.parent
 DEPLOY = ROOT / "deploy"
 ENVOY = ROOT / "envoy"
 TAG = "dev"
+# Replica CPU is the criterion's denominator (>70%). Read it from the node's Burstable
+# cgroup slice -- all backend pods, the only Burstable QoS -- which is ground truth under
+# load, unlike metrics-server. Available pool = node allocatable minus the Guaranteed
+# pods (ingress + nighthawk, 2 exclusive cores each). Single-node-per-box assumption.
+BURSTABLE = Path("/sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/cpu.stat")
+GUARANTEED_CORES = 4.0
 
 
 def sh(*args, **kwargs):
@@ -29,6 +35,35 @@ def sh(*args, **kwargs):
 
 def kubectl(*args, **kwargs):
     return sh("kubectl", "-n", NS, *args, **kwargs)
+
+
+def cpu_cores(quantity):
+    """Parse a k8s CPU quantity ('2', '500m') to cores."""
+    quantity = quantity.strip()
+    return int(quantity[:-1]) / 1000 if quantity.endswith("m") else float(quantity)
+
+
+def backend_cpu_usec():
+    """Cumulative CPU-microseconds used by all backend (Burstable) pods; None if unreadable."""
+    try:
+        for line in BURSTABLE.read_text(encoding="utf-8").splitlines():
+            if line.startswith("usage_usec"):
+                return int(line.split()[1])
+    except OSError:
+        return None
+    return None
+
+
+def backend_pool_cores():
+    """Cores available to the Burstable backend pool = node allocatable - Guaranteed pods."""
+    alloc = kubectl(
+        "get",
+        "nodes",
+        "-o",
+        "jsonpath={.items[0].status.allocatable.cpu}",
+        capture_output=True,
+    ).stdout
+    return cpu_cores(alloc) - GUARANTEED_CORES
 
 
 def build():
@@ -131,6 +166,7 @@ def run(policy, profile, reps):
 
     with port_forward("svc/ingress", "9901:9901"):
         replicas = wait_healthy()
+        pool = backend_pool_cores()
         for i in range(reps):
             dest = out_dir / f"rep{i:02d}" if reps > 1 else out_dir
             dest.mkdir(parents=True, exist_ok=True)
@@ -139,14 +175,23 @@ def run(policy, profile, reps):
                 stats = get("/stats", timeout=10)  # multi-rep run must not abort it
             except OSError:
                 stats = ""
+            cpu0, clock0 = backend_cpu_usec(), time.monotonic()
             nighthawk = nighthawk_json()
+            cpu1, clock1 = backend_cpu_usec(), time.monotonic()
+            summary = summarize(nighthawk)
+            if cpu0 is not None and cpu1 is not None and pool > 0:
+                cores = (cpu1 - cpu0) / 1e6 / (clock1 - clock0)
+                summary["backend_cpu"] = {
+                    "cores": round(cores, 2),
+                    "pct_pool": round(100 * cores / pool, 1),
+                }
             if stats:
                 (dest / "envoy_stats.txt").write_text(stats)
             (dest / "nighthawk.json").write_text(json.dumps(nighthawk, indent=2))
-            (dest / "summary.json").write_text(
-                json.dumps(summarize(nighthawk), indent=2)
-            )
-            print(f"rep {i + 1}/{reps}: {dest}")
+            (dest / "summary.json").write_text(json.dumps(summary, indent=2))
+            cpu = summary.get("backend_cpu", {}).get("pct_pool")
+            warn = "  WARN <70%" if cpu is not None and cpu < 70 else ""
+            print(f"rep {i + 1}/{reps}: {dest}  backend_cpu={cpu}% pool{warn}")
     print(f"=> {replicas} backends, {reps} rep(s) in {out_dir}")
 
 
