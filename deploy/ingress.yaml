@@ -32,8 +32,8 @@ spec:
           ports: [{ containerPort: 10000 }, { containerPort: 9901 }]
           readinessProbe: { httpGet: { path: /ready, port: 9901 }, periodSeconds: 2 }
           resources:
-            requests: { cpu: "2", memory: 2Gi }
-            limits: { cpu: "2", memory: 2Gi }
+            requests: { cpu: "4", memory: 8Gi }
+            limits: { cpu: "4", memory: 8Gi }
           volumeMounts:
             - { name: envoy, mountPath: /etc/envoy/envoy.yaml, subPath: envoy.yaml }
             - { name: prequal, mountPath: /etc/envoy/prequal.json, subPath: prequal.json }

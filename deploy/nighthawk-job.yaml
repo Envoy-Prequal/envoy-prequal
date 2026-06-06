@@ -17,7 +17,7 @@ spec:
           image: envoyproxy/nighthawk-dev:latest
           imagePullPolicy: IfNotPresent  # use the node-cached image; :latest else re-pulls every rep → Docker Hub rate limit
           command: ["sh", "-c"]
-          args: ["exec nighthawk_client --open-loop --max-pending-requests 1000 --rps 2667 --duration 120 --concurrency 6 --connections 256 --output-format json http://ingress:10000/work 2>/dev/null"]
+          args: ["exec nighthawk_client --open-loop --max-pending-requests 1000 --rps 1000 --duration 120 --concurrency 4 --connections 256 --output-format json http://ingress:10000/work 2>/dev/null"]
           resources:
-            requests: { cpu: "6", memory: 8Gi }
-            limits: { cpu: "6", memory: 8Gi }
+            requests: { cpu: "4", memory: 8Gi }
+            limits: { cpu: "4", memory: 8Gi }
