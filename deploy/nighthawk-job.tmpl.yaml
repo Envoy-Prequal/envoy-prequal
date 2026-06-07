@@ -1,0 +1,25 @@
+# One-shot load-generator Job against the ingress Service, rendered (###...### markers)
+# and applied once per rep by run_k8s.py, which reads the result JSON from the pod logs.
+# Open-loop, so the offered rate is honest (no coordinated omission). stderr is discarded
+# because it would interleave with the result JSON on stdout in the pod log. The 1e6
+# failure-predicate thresholds stop nighthawk from aborting the run on its first error
+# responses.
+apiVersion: batch/v1
+kind: Job
+metadata: { name: nighthawk, namespace: prequal }
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector: { prequal/role: client }  # colocated with the ingress, off the backend nodes
+      containers:
+        - name: nighthawk
+          image: envoyproxy/nighthawk-dev:latest
+          imagePullPolicy: IfNotPresent  # :latest would re-pull every rep and hit registry rate limits
+          command: ["sh", "-c"]
+          args: ["exec nighthawk_client --open-loop --protocol http2 --max-active-requests 8192 --max-pending-requests 1000 --failure-predicate benchmark.http_4xx:1000000 --failure-predicate benchmark.http_5xx:1000000 --failure-predicate benchmark.pool_connection_failure:1000000 --failure-predicate requestsource.upstream_rq_5xx:1000000 --rps ###RPS### --duration ###DURATION### --concurrency ###CONCURRENCY### --output-format json http://ingress:10000/work 2>/dev/null"]
+          resources:
+            requests: { cpu: "4", memory: 8Gi }
+            limits: { cpu: "4", memory: 8Gi }

@@ -22,6 +22,7 @@ DEPLOY = ROOT / "deploy"
 ENVOY = ROOT / "envoy"
 TAG = "dev"
 REGISTRY = "10.10.2.5:30500"  # testbed registry (deploy/registry.yaml)
+NIGHTHAWK_CONCURRENCY = 4  # workers; sized to the Job's pinned cores
 # Backend CPU is read from the kubelet Summary API of each backend node: cumulative
 # per-container counters that stay accurate under load (metrics-server does not) and
 # work across nodes. Every backend `service` container is pinned to one exclusive
@@ -195,10 +196,21 @@ def wait_fleet(expected, timeout=240):
         time.sleep(2)
 
 
-def nighthawk_json():
+def render_nighthawk(rps, duration):
+    """Nighthawk's --rps is per worker: the requested aggregate is split evenly."""
+    return (
+        (DEPLOY / "nighthawk-job.tmpl.yaml")
+        .read_text()
+        .replace("###RPS###", str(rps // NIGHTHAWK_CONCURRENCY))
+        .replace("###DURATION###", str(duration))
+        .replace("###CONCURRENCY###", str(NIGHTHAWK_CONCURRENCY))
+    )
+
+
+def nighthawk_json(job):
     """Run the Nighthawk Job and return its result object from the pod logs."""
     kubectl("delete", "job", "nighthawk", "--ignore-not-found")
-    kubectl("apply", "-f", str(DEPLOY / "nighthawk-job.yaml"))
+    kubectl("apply", "-f", "-", input=job)
     # Nighthawk can exit non-zero (connection-pool drain timeout under load) after it
     # has already emitted valid result JSON, so wait for the job to FINISH — complete
     # or failed — and read the logs either way rather than only on success.
@@ -230,7 +242,7 @@ def nighthawk_json():
     raise RuntimeError("nighthawk: no result JSON in logs")
 
 
-def run(policy, profile, reps, image_tag):
+def run(policy, profile, reps, image_tag, job):
     timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = RESULTS / f"{policy}-{profile}-{timestamp}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -261,7 +273,7 @@ def run(policy, profile, reps, image_tag):
             except OSError:
                 stats = ""
             cpu0, clock0 = backend_cpu_usec(), time.monotonic()
-            nighthawk = nighthawk_json()
+            nighthawk = nighthawk_json(job)
             cpu1, clock1 = backend_cpu_usec(), time.monotonic()
             summary = summarize(nighthawk)
             summary["duration_s"] = next(
@@ -303,13 +315,16 @@ def main():
     runner.add_argument(
         "--image-tag", default=TAG, help="registry sha tag from `build --push`"
     )
+    runner.add_argument("--rps", type=int, default=4000, help="aggregate offered rps")
+    runner.add_argument("--duration", type=int, default=60, help="seconds per rep")
     sub.add_parser("down", help="delete the namespace")
     args = ap.parse_args()
 
     if args.cmd == "build":
         build(args.tag, args.push)
     elif args.cmd == "run":
-        run(args.policy, args.profile, args.reps, args.image_tag)
+        job = render_nighthawk(args.rps, args.duration)
+        run(args.policy, args.profile, args.reps, args.image_tag, job)
     else:
         sh("kubectl", "delete", "namespace", NS, "--ignore-not-found")
 
