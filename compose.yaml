@@ -30,7 +30,7 @@ x-service-base: &svc
 services:
   envoy:
     image: envoyproxy/envoy:contrib-v1.38.0
-    profiles: ["bench", "grafana"]
+    profiles: ["envoy", "grafana"]
     command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
     environment:
       ENVOY_DYNAMIC_MODULES_SEARCH_PATH: /envoy/extensions
@@ -39,16 +39,15 @@ services:
       - "9901:9901"
     volumes:
       - ${ENVOY_CONFIG_PATH:-./envoy/envoy.yaml}:/etc/envoy/envoy.yaml:ro
-      - ./envoy/cds.yaml:/etc/envoy/cds.yaml:ro
       - ./envoy/prequal.json:/etc/envoy/prequal.json:ro
       - ./target/release/libprequal.so:/envoy/extensions/libprequal.so:ro
 
   # ── build ──────────────────────────────────────────────────────────────────
 
   builder:
+    image: builder:latest
     build:
       context: builder
-    image: builder:latest
     profiles: ["build"]
     working_dir: /work
     environment:
@@ -60,9 +59,10 @@ services:
   # ── Criterion benches ──────────────────────────────────────────────────────
     
   criterion:
+    image: builder:latest
     build:
       context: ${PWD}/builder
-    image: builder:latest
+    profiles: ["criterion"]
     working_dir: /work
     environment:
       CARGO_HOME: /work/target/.cargo-home
@@ -74,7 +74,7 @@ services:
 
   nighthawk:
     image: envoyproxy/nighthawk-dev:latest
-    profiles: ["nighthawk"] # Not run with bench, run.py runs it separately
+    profiles: ["nighthawk"]
     entrypoint: nighthawk_client
     command:
       - --rps
@@ -88,8 +88,6 @@ services:
       - --output-format
       - json
       - http://envoy:10000/work
-    depends_on:
-      - envoy
 
   # ── observability ──────────────────────────────────────────────────────────
 
@@ -115,6 +113,8 @@ services:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin
       GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_ROOT_URL: "${GF_SERVER_ROOT_URL:-http://localhost:3000/}"
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
