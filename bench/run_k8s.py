@@ -249,7 +249,36 @@ def nighthawk_json(job):
     raise RuntimeError("nighthawk: no result JSON in logs")
 
 
-def run(policy, profile, reps, image_tag, job):
+@contextmanager
+def antagonist(seed, duration, out_dir):
+    """Drive the seeded antagonist for the span of the reps (no-op without a seed).
+    Started only after the fleet is up — its pod capture must not see a rollout —
+    and terminated afterwards (SIGTERM runs its StressChaos cleanup)."""
+    if seed is None:
+        yield
+        return
+    with (out_dir / "antagonist.log").open("w") as log:
+        proc = subprocess.Popen(
+            [
+                "python3",
+                str(DEPLOY / "chaos" / "antagonist.py"),
+                "--seed",
+                str(seed),
+                "--duration",
+                str(duration),
+            ],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+    try:
+        yield
+    finally:
+        proc.terminate()
+        proc.wait(timeout=60)
+
+
+def run(args, job):
+    policy, profile, reps = args.policy, args.profile, args.reps
     timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = RESULTS / f"{policy}-{profile}-{timestamp}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -262,8 +291,8 @@ def run(policy, profile, reps, image_tag, job):
     )
 
     scale_down_backends()
-    kubectl("apply", "-f", "-", input=render_manifest("backend.yaml", image_tag))
-    kubectl("apply", "-f", "-", input=render_manifest("ingress.yaml", image_tag))
+    kubectl("apply", "-f", "-", input=render_manifest("backend.yaml", args.image_tag))
+    kubectl("apply", "-f", "-", input=render_manifest("ingress.yaml", args.image_tag))
     kubectl("rollout", "restart", "deploy/ingress")  # pick up the new policy ConfigMap
     for dep in ("backend-fast", "backend-medium", "backend-slow", "ingress"):
         kubectl("rollout", "status", f"deploy/{dep}", "--timeout=300s")
@@ -271,54 +300,58 @@ def run(policy, profile, reps, image_tag, job):
     with port_forward("svc/ingress", "9901:9901"):
         pool = backend_pool_cores()
         replicas = wait_fleet(int(pool))
-        for i in range(reps):
-            dest = out_dir / f"rep{i:02d}" if reps > 1 else out_dir
-            dest.mkdir(parents=True, exist_ok=True)
-            try:  # admin calls are best-effort — the result comes from the Nighthawk
-                post("/reset_counters")  # logs, so a dropped port-forward over a long
-                stats = get("/stats", timeout=10)  # multi-rep run must not abort it
-            except OSError:
-                stats = ""
-            cpu0, ant0, clock0 = (
-                backend_cpu_usec(),
-                antagonist_core_sec(),
-                time.monotonic(),
-            )
-            nighthawk = nighthawk_json(job)
-            cpu1, ant1, clock1 = (
-                backend_cpu_usec(),
-                antagonist_core_sec(),
-                time.monotonic(),
-            )
-            summary = summarize(nighthawk)
-            summary["duration_s"] = next(
-                (
-                    float(str(r["execution_duration"]).rstrip("s"))
-                    for r in nighthawk["results"]
-                    if r.get("name") == "global" and "execution_duration" in r
-                ),
-                0.0,
-            )
-            if cpu0 is not None and cpu1 is not None and pool > 0:
-                # Utilization is service work over the allocation actually available
-                # to it: the antagonist burns inside the service cgroup, so its
-                # (exactly known) injection is subtracted from both sides.
-                cores = (cpu1 - cpu0) / 1e6 / (clock1 - clock0)
-                antagonist = (ant1 - ant0) / (clock1 - clock0)
-                summary["backend_cpu"] = {
-                    "cores": round(cores, 2),
-                    "antagonist_cores": round(antagonist, 2),
-                    "pct_alloc": round(
-                        100 * (cores - antagonist) / (pool - antagonist), 1
+        ceiling = reps * (args.duration + 120) + 120  # outlives the reps; then killed
+        with antagonist(args.antagonist_seed, ceiling, out_dir):
+            for i in range(reps):
+                dest = out_dir / f"rep{i:02d}" if reps > 1 else out_dir
+                dest.mkdir(parents=True, exist_ok=True)
+                try:  # admin calls are best-effort — the result comes from the Nighthawk
+                    post(
+                        "/reset_counters"
+                    )  # logs, so a dropped port-forward over a long
+                    stats = get("/stats", timeout=10)  # multi-rep run must not abort it
+                except OSError:
+                    stats = ""
+                cpu0, ant0, clock0 = (
+                    backend_cpu_usec(),
+                    antagonist_core_sec(),
+                    time.monotonic(),
+                )
+                nighthawk = nighthawk_json(job)
+                cpu1, ant1, clock1 = (
+                    backend_cpu_usec(),
+                    antagonist_core_sec(),
+                    time.monotonic(),
+                )
+                summary = summarize(nighthawk)
+                summary["duration_s"] = next(
+                    (
+                        float(str(r["execution_duration"]).rstrip("s"))
+                        for r in nighthawk["results"]
+                        if r.get("name") == "global" and "execution_duration" in r
                     ),
-                }
-            if stats:
-                (dest / "envoy_stats.txt").write_text(stats)
-            (dest / "nighthawk.json").write_text(json.dumps(nighthawk, indent=2))
-            (dest / "summary.json").write_text(json.dumps(summary, indent=2))
-            cpu = summary.get("backend_cpu", {}).get("pct_alloc")
-            warn = "  WARN <70%" if cpu is not None and cpu < 70 else ""
-            print(f"rep {i + 1}/{reps}: {dest}  backend_cpu={cpu}% of alloc{warn}")
+                    0.0,
+                )
+                if cpu0 is not None and cpu1 is not None and pool > 0:
+                    # Utilization is service work over the allocation actually available
+                    # to it: the antagonist burns inside the service cgroup, so its
+                    # (exactly known) injection is subtracted from both sides.
+                    cores = (cpu1 - cpu0) / 1e6 / (clock1 - clock0)
+                    antagonist = (ant1 - ant0) / (clock1 - clock0)
+                    summary["backend_cpu"] = {
+                        "cores": round(cores, 2),
+                        "antagonist_cores": round(antagonist, 2),
+                        "pct_alloc": round(
+                            100 * (cores - antagonist) / (pool - antagonist), 1
+                        ),
+                    }
+                if stats:
+                    (dest / "envoy_stats.txt").write_text(stats)
+                (dest / "nighthawk.json").write_text(json.dumps(nighthawk, indent=2))
+                (dest / "summary.json").write_text(json.dumps(summary, indent=2))
+                cpu = summary.get("backend_cpu", {}).get("pct_alloc")
+                warn = "  WARN <70%" if cpu is not None and cpu < 70 else ""
+                print(f"rep {i + 1}/{reps}: {dest}  backend_cpu={cpu}% of alloc{warn}")
     print(f"=> {replicas} backends, {reps} rep(s) in {out_dir}")
 
 
@@ -339,14 +372,18 @@ def main():
     )
     runner.add_argument("--rps", type=int, default=4000, help="aggregate offered rps")
     runner.add_argument("--duration", type=int, default=60, help="seconds per rep")
+    runner.add_argument(
+        "--antagonist-seed",
+        type=int,
+        help="run the seeded CPU antagonist for the span of the reps",
+    )
     sub.add_parser("down", help="delete the namespace")
     args = ap.parse_args()
 
     if args.cmd == "build":
         build(args.tag, args.push)
     elif args.cmd == "run":
-        job = render_nighthawk(args.rps, args.duration)
-        run(args.policy, args.profile, args.reps, args.image_tag, job)
+        run(args, render_nighthawk(args.rps, args.duration))
     else:
         sh("kubectl", "delete", "namespace", NS, "--ignore-not-found")
 
