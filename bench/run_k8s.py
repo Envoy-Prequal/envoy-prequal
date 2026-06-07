@@ -182,6 +182,9 @@ def scale_down_backends():
 
 @contextmanager
 def port_forward(target, *ports):
+    # an orphaned forward from a killed run would block the bind
+    local = ports[0].split(":")[0]
+    subprocess.run(["fuser", "-k", f"{local}/tcp"], check=False, capture_output=True)
     proc = subprocess.Popen(["kubectl", "-n", NS, "port-forward", target, *ports])
     try:
         yield
