@@ -540,10 +540,50 @@ mod tests {
     p.remove_replica(1);
     let selected = p.select_by_hcl(0.5).unwrap();
     assert_eq!(0, p.entries[selected].replica_idx);
+
+    p.remove_replica(99); // remove non-existent
   }
   #[test]
   fn empty_pool_remove_test() {
     let mut p = pool(4, 1.0, 0.0); // max_age = 100ms
     p.remove_worst_hcl(); // Does not throw/panic
+  }
+
+  #[test]
+  fn remove_oldest_empty_test() {
+    let mut p = pool(4, 1.0, 0.0);
+    p.remove_oldest();
+  }
+
+  #[test]
+  fn hot_entry_never_picked_if_cold_available_test() {
+    let mut p = pool(4, 100.0, 0.0);
+    let t = Instant::now();
+    p.push(entry(1, 0, 1000, t));
+    p.push(entry(2, 100, 10, t));
+
+    assert_eq!(p.select_replica(t), Some(1));
+  }
+
+  #[test]
+  fn remove_oldest_test() {
+    let mut p = pool(10, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(entry(0, 10, 20, t));
+    p.push(entry(1, 90, 1, t));
+
+    let boundary = p.get_hot_cold(0.6);
+    p.remove_oldest();
+
+    let cold_replicas: Vec<u32> = p.entries[.. boundary]
+      .iter()
+      .map(|e| e.replica_idx)
+      .collect();
+    let hot_replicas: Vec<u32> = p.entries[boundary ..]
+      .iter()
+      .map(|e| e.replica_idx)
+      .collect();
+    assert_eq!(cold_replicas, vec![1]);
+    assert!(hot_replicas.is_empty());
   }
 }
