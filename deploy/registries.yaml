@@ -1,0 +1,6 @@
+# Install as /etc/rancher/k3s/registries.yaml on EVERY node (sudo), then restart
+# k3s (server box) or k3s-agent (agent boxes). Lets containerd pull the bench
+# images from the testbed registry over plain HTTP.
+mirrors:
+  "10.10.2.5:30500":
+    endpoint: ["http://10.10.2.5:30500"]
