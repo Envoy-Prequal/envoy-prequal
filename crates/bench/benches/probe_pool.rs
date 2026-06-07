@@ -1,4 +1,5 @@
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use prequal::logger::NopLogger;
 use prequal::probe_pool::{ProbeEntry, ProbePool};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -65,7 +66,8 @@ fn exercise_probe_pool(iterations: u64, inputs: &ProbeInputs) {
       now + Duration::from_nanos(1),
     ));
 
-    let picked = pool.select_replica(now);
+    let picked = pool.select_replica(&NopLogger);
+    pool.on_query(now, picked, &NopLogger);
     black_box(picked);
   }
 }

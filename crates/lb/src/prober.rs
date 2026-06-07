@@ -1,10 +1,11 @@
+use crate::logger::Logger;
 use crate::probe_pool::{ProbeEntry, ProbePool};
 use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
 use prequal_common::ProbePayload;
 use rand::rngs::ThreadRng;
 use rand::seq::index::sample;
 use reqwest::Client;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::task::JoinSet;
@@ -29,6 +30,12 @@ pub struct ProberState {
   probe_rate_remainder: f64,
 }
 
+/// Arc-wrapped resources passed to `send_probes`, cheap to clone across threads.
+pub struct ProberContext {
+  pub probe_pool: Arc<Mutex<ProbePool>>,
+  pub logger: Arc<dyn Logger>,
+}
+
 impl ProberState {
   pub fn new() -> Self {
     ProberState {
@@ -47,7 +54,7 @@ struct Replica {
 struct ProbeResult {
   rif: usize,
   latency_us: u32,
-  replica: Replica,
+  rtt_us: u64, // prober-observed round trip, distinct from the responder's latency_us
 }
 
 /// Uses a separate thread to send probes to replicas
@@ -56,7 +63,7 @@ pub fn send_probes(
   prober_state: &mut ProberState,
   probe_rate: f64,
   healthy_host_count: usize,
-  probe_pool: Arc<Mutex<ProbePool>>,
+  ctx: &ProberContext,
 ) {
   let handle = PROBER_RUNTIME.handle();
 
@@ -83,8 +90,13 @@ pub fn send_probes(
     })
     .collect::<Vec<Replica>>();
 
+  // Count probes actually dispatched (post-filter); best-effort.
+  ctx.logger.probes_dispatched(replica_ips.len() as u64);
+
+  let probe_pool = ctx.probe_pool.clone();
+  let logger = ctx.logger.clone();
   handle.spawn(async move {
-    send_probes_and_update_pool(replica_ips, probe_pool).await;
+    send_probes_and_update_pool(replica_ips, probe_pool, logger).await;
   });
 }
 
@@ -102,39 +114,73 @@ fn pick_replicas_to_probe(probe_amount: usize, healthy_host_count: usize) -> Vec
 async fn send_probes_and_update_pool(
   replicas: Vec<Replica>,
   probe_pool: Arc<Mutex<ProbePool>>,
+  logger: Arc<dyn Logger>,
 ) -> () {
-  let mut probes = JoinSet::<Result<ProbeResult, reqwest::Error>>::new();
+  // Carry `Replica` with the result so a failure can be attributed to its
+  // backend (reqwest::Error does not reliably hold the address).
+  let mut probes = JoinSet::<(Replica, Result<ProbeResult, reqwest::Error>)>::new();
 
   for replica in replicas {
-    probes.spawn(async move { send_probe(&replica).await });
+    probes.spawn(async move {
+      let result = send_probe(&replica).await;
+      (replica, result)
+    });
   }
 
-  while let Some(result) = probes.join_next().await {
-    if let Ok(Ok(probe_result)) = result {
-      let entry = ProbeEntry::new(
-        probe_result.replica.index as u32,
-        probe_result.rif as u32,
-        probe_result.latency_us,
-        Instant::now(),
-      );
-
-      if let Ok(mut pool) = probe_pool.lock() {
-        pool.push(entry);
-      }
+  while let Some(joined) = probes.join_next().await {
+    let Ok((replica, result)) = joined else {
+      continue; // task panic — nothing to attribute
+    };
+    match result {
+      Ok(probe_result) => record_probe_success(replica, probe_result, &probe_pool, &*logger),
+      Err(e) => record_probe_failure(replica, e, &*logger),
     }
   }
 }
 
+/// Push a successful probe into the pool and stage its metrics. A poisoned
+/// mutex means another thread panicked under lock; the pool has no broken
+/// invariant, so we recover the guard rather than cascade the panic.
+fn record_probe_success(
+  replica: Replica,
+  probe_result: ProbeResult,
+  probe_pool: &Arc<Mutex<ProbePool>>,
+  logger: &dyn Logger,
+) {
+  let entry = ProbeEntry::new(
+    replica.index as u32,
+    probe_result.rif as u32,
+    probe_result.latency_us,
+    Instant::now(),
+  );
+  let evicted = probe_pool
+    .lock()
+    .unwrap_or_else(PoisonError::into_inner)
+    .push(entry);
+
+  if evicted {
+    logger.staged_push_eviction();
+  }
+  logger.staged_probe_ok(&replica.address, probe_result.rtt_us);
+}
+
+/// Stage failure metrics for a probe that errored or timed out.
+fn record_probe_failure(replica: Replica, e: reqwest::Error, logger: &dyn Logger) {
+  logger.staged_probe_failed(&replica.address, e.is_timeout());
+}
+
 async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
   let url = format!("http://{}/probe", replica.address);
+  let t0 = Instant::now();
   let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
+  let rtt_us = t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
 
   let payload: ProbePayload = response.json().await?;
 
   Ok(ProbeResult {
     rif: payload.rif as usize,
     latency_us: payload.latency_us,
-    replica: replica.clone(),
+    rtt_us,
   })
 }
 
