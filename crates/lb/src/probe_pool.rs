@@ -245,7 +245,7 @@ impl ProbePool {
     let mut boundary_index = 0;
     let mut upper = self.entries.len() - 1;
     loop {
-      while boundary_index <= upper && self.entries[upper].rif > rif_threshold {
+      while boundary_index < upper && self.entries[upper].rif > rif_threshold {
         upper -= 1;
       }
       while boundary_index <= upper && self.entries[boundary_index].rif <= rif_threshold {
