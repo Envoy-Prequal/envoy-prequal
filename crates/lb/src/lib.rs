@@ -74,6 +74,11 @@ struct PrequalLoadBalancer {
   probe_rate: f64,
 }
 
+fn backup_selection(healthy_host_count: usize, recorder: &Recorder) -> u32 {
+  recorder.record_random_fallback();
+  rand::rng().random_range(0 .. healthy_host_count) as u32
+}
+
 impl LoadBalancer for PrequalLoadBalancer {
   fn choose_host(&mut self, envoy_lb: &dyn EnvoyLoadBalancer) -> Option<HostSelection> {
     let t0 = Instant::now();
@@ -100,37 +105,20 @@ impl LoadBalancer for PrequalLoadBalancer {
       .probe_pool
       .lock()
       .unwrap_or_else(PoisonError::into_inner);
+
     // Below 2 probes, HCL has nothing to compare; fall back to uniform random.
-    let selection = if pool.len() >= 2 {
-      pool.select_replica()
+    let selected_index = if pool.len() >= 2 {
+      pool
+        .select_replica(Instant::now(), &self.recorder)
+        .unwrap_or_else(|| backup_selection(healthy_host_count, &self.recorder))
     } else {
-      None
+      backup_selection(healthy_host_count, &self.recorder)
     };
-    // `picked` is `Some` only on the HCL path: `on_query` applies self-send
-    // compensation to it, which must not fire for a uniform-random fallback
-    // even if the random index happens to match a pooled probe.
-    let (selected_index, picked) = match selection {
-      Some((idx, partition)) => {
-        self.recorder.record_hcl_pick(&pool, partition);
-        (idx, Some(idx))
-      },
-      None => {
-        self.recorder.record_random_fallback();
-        (
-          rand::rng().random_range(0 .. healthy_host_count) as u32,
-          None,
-        )
-      },
-    };
-    let report = pool.on_query(Instant::now(), picked);
-    let pool_len = pool.len();
     drop(pool);
 
-    self.recorder.record_eviction(
-      &report,
-      pool_len,
-      t0.elapsed().as_micros().min(u64::MAX as u128) as u64,
-    );
+    // self
+    //   .recorder
+    //   .choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
 
     Some(HostSelection::at_default_priority(selected_index))
   }

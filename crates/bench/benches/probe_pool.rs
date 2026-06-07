@@ -65,9 +65,8 @@ fn exercise_probe_pool(iterations: u64, inputs: &ProbeInputs) {
       now + Duration::from_nanos(1),
     ));
 
-    let picked = pool.select_replica();
-    pool.on_query(now, picked.map(|(replica, _)| replica));
-    black_box(picked);
+    // let picked = pool.select_replica(now, some thing here);
+    // black_box(picked);
   }
 }
 

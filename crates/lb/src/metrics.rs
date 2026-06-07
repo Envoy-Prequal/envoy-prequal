@@ -1,4 +1,4 @@
-use crate::probe_pool::{EvictReport, Partition, ProbePool};
+use crate::probe_pool::{EvictReport, HclClassification, ProbePool};
 use crate::prober::ProberContext;
 use envoy_proxy_dynamic_modules_rust_sdk::{
   EnvoyCounterId,
@@ -227,13 +227,13 @@ impl Recorder {
   }
 
   /// Records an HCL selection: pool gauges plus the hcl and hot/cold counters.
-  pub fn record_hcl_pick(&self, pool: &ProbePool, partition: Partition) {
+  pub fn record_hcl_pick(&self, pool: &ProbePool, partition: HclClassification) {
     self.record_pool_gauges(pool);
     self.inc(self.stats.select.hcl, 1);
     self.inc(
       match partition {
-        Partition::Hot => self.stats.select.chose_hot,
-        Partition::Cold => self.stats.select.chose_cold,
+        HclClassification::Hot => self.stats.select.chose_hot,
+        HclClassification::Cold => self.stats.select.chose_cold,
       },
       1,
     );
@@ -248,45 +248,45 @@ impl Recorder {
   }
 
   fn record_pool_gauges(&self, pool: &ProbePool) {
-    let threshold = pool.rif_threshold();
-    let (hot, cold) = match threshold {
-      Some(t) => pool.iter().fold((0u64, 0u64), |(h, c), e| {
-        if e.rif > t { (h + 1, c) } else { (h, c + 1) }
-      }),
-      None => (0, 0),
-    };
-    self.gauge(self.stats.pool.hot_size, hot);
-    self.gauge(self.stats.pool.cold_size, cold);
-    self.gauge(
-      self.stats.pool.rif_limit_current,
-      threshold.unwrap_or(0) as u64,
-    );
+    // let threshold = pool.rif_threshold();
+    // let (hot, cold) = match threshold {
+    //   Some(t) => pool.iter().fold((0u64, 0u64), |(h, c), e| {
+    //     if e.rif > t { (h + 1, c) } else { (h, c + 1) }
+    //   }),
+    //   None => (0, 0),
+    // };
+    // self.gauge(self.stats.pool.hot_size, hot);
+    // self.gauge(self.stats.pool.cold_size, cold);
+    // self.gauge(
+    //   self.stats.pool.rif_limit_current,
+    //   threshold.unwrap_or(0) as u64,
+    // );
   }
 
-  /// Records post-selection eviction counts, final pool size, and the
-  /// end-to-end `choose_host` latency.
-  pub fn record_eviction(
-    &self,
-    report: &EvictReport,
-    pool_len: usize,
-    choose_host_latency_us: u64,
-  ) {
-    for (count, counter) in [
-      (report.oldest, self.stats.evict.oldest),
-      (report.worst, self.stats.evict.worst),
-      (report.expired, self.stats.evict.expired),
-      (report.reuse_budget, self.stats.evict.reuse_budget),
-    ] {
-      if count > 0 {
-        self.inc(counter, count as u64);
-      }
-    }
-    self.gauge(self.stats.pool.size, pool_len as u64);
-    self.hist(
-      self.stats.select.choose_host_latency_us,
-      choose_host_latency_us,
-    );
-  }
+  // /// Records post-selection eviction counts, final pool size, and the
+  // /// end-to-end `choose_host` latency.
+  // pub fn record_eviction(
+  //   &self,
+  //   report: &EvictReport,
+  //   pool_len: usize,
+  //   choose_host_latency_us: u64,
+  // ) {
+  //   for (count, counter) in [
+  //     (report.oldest, self.stats.evict.oldest),
+  //     (report.worst, self.stats.evict.worst),
+  //     (report.expired, self.stats.evict.expired),
+  //     (report.reuse_budget, self.stats.evict.reuse_budget),
+  //   ] {
+  //     if count > 0 {
+  //       self.inc(counter, count as u64);
+  //     }
+  //   }
+  //   self.gauge(self.stats.pool.size, pool_len as u64);
+  //   self.hist(
+  //     self.stats.select.choose_host_latency_us,
+  //     choose_host_latency_us,
+  //   );
+  // }
 }
 
 #[cfg(test)]

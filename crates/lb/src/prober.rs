@@ -165,9 +165,9 @@ fn record_probe_success(
   let mut p = pending.lock().unwrap_or_else(PoisonError::into_inner);
   *p.probes_ok.entry(replica.address).or_insert(0) += 1;
   p.probe_latency_us.push(probe_result.rtt_us);
-  if evicted {
-    p.evict_oldest_from_push += 1;
-  }
+  // if evicted {
+  //   p.evict_oldest_from_push += 1;
+  // }
 }
 
 /// Stage failure metrics for a probe that errored or timed out.
