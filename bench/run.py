@@ -81,6 +81,8 @@ def parse_args():
     parser.add_argument(
         "--extensive", action="store_true", help="run for 10m with much higher load"
     )
+    parser.add_argument("--grafana-server-root-url", help="override Grafana root URL (default http://localhost:3000/)")
+
     return parser.parse_args()
 
 
@@ -205,6 +207,9 @@ def main():
         os.environ["SLOW_RAM_SD"] = "600"
         os.environ["SLOW_IO"] = "300"
         os.environ["SLOW_IO_SD"] = "60"
+    
+    if args.grafana_server_root_url:
+        os.environ["GF_SERVER_ROOT_URL"] = args.grafana_server_root_url
 
     timestamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ")
     out_dir = RESULTS / f"{args.policy}-{args.profile}-{timestamp}"
