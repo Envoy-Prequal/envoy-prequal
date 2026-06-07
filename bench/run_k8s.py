@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEPLOY = ROOT / "deploy"
 ENVOY = ROOT / "envoy"
 TAG = "dev"
+REGISTRY = "10.10.2.5:30500"  # testbed registry (deploy/registry.yaml)
 # Backend CPU is read from the kubelet Summary API of each backend node: cumulative
 # per-container counters that stay accurate under load (metrics-server does not) and
 # work across nodes. Every backend `service` container is pinned to one exclusive
@@ -88,13 +89,23 @@ def backend_pool_cores():
     return float(len(pods))
 
 
-def build():
+def image_ref(image, tag):
+    """Local :dev images stay bare; any other tag is served by the testbed registry."""
+    return f"{image}:{TAG}" if tag == TAG else f"{REGISTRY}/{image}:{tag}"
+
+
+def build(tag, push):
     # --address: build into k3s's own containerd (k8s.io namespace) so the images
-    # are visible to the cluster without a registry.
+    # are visible to the cluster without a registry. With --push the images are
+    # registry-qualified and pushed so the other nodes can pull them.
     sock = "/run/k3s/containerd/containerd.sock"
-    nerdctl = ("nerdctl", "--address", sock, "--namespace", "k8s.io", "build")
-    sh(*nerdctl, "--target", "ingress", "-t", f"prequal-envoy:{TAG}", str(ROOT))
-    sh(*nerdctl, "--target", "backend", "-t", f"prequal-backend:{TAG}", str(ROOT))
+    repo = f"{REGISTRY}/" if push else ""
+    nerdctl = ("sudo", "-n", "nerdctl", "--address", sock, "--namespace", "k8s.io")
+    for target, image in (("ingress", "prequal-envoy"), ("backend", "prequal-backend")):
+        ref = f"{repo}{image}:{tag}"
+        sh(*nerdctl, "build", "--target", target, "-t", ref, str(ROOT))
+        if push:
+            sh(*nerdctl, "push", "--insecure-registry", ref)
 
 
 def apply_configmap(name, key, path):
@@ -122,6 +133,43 @@ def render_ingress_envoy(out_dir, policy):
         )
     )
     return cfg
+
+
+def render_manifest(path, tag):
+    """Manifests pin :dev; a CI run rewrites the refs to the registry's sha tag."""
+    text = (DEPLOY / path).read_text()
+    for image in ("prequal-backend", "prequal-envoy"):
+        text = text.replace(f"image: {image}:{TAG}", f"image: {image_ref(image, tag)}")
+    return text
+
+
+def scale_down_backends(tag):
+    """Replacing backend images via a rolling update can deadlock: every pinned core
+    is occupied and the per-tier topology spread is hard, so a replacement pod can end
+    up allowed only on a node with no free core. Scale to zero first — replacements
+    then never race the old pods for cores."""
+    want = image_ref("prequal-backend", tag)
+    have = kubectl(
+        "get",
+        "deploy",
+        "backend-fast",
+        "-o",
+        "jsonpath={.spec.template.spec.containers[0].image}",
+        capture_output=True,
+    ).stdout
+    if want == have:
+        return
+    kubectl(
+        "scale",
+        "deploy",
+        "backend-fast",
+        "backend-medium",
+        "backend-slow",
+        "--replicas=0",
+    )
+    kubectl(
+        "wait", "--for=delete", "pod", "-l", "app=prequal-backend", "--timeout=180s"
+    )
 
 
 @contextmanager
@@ -182,7 +230,7 @@ def nighthawk_json():
     raise RuntimeError("nighthawk: no result JSON in logs")
 
 
-def run(policy, profile, reps):
+def run(policy, profile, reps, image_tag):
     timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = RESULTS / f"{policy}-{profile}-{timestamp}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -194,11 +242,12 @@ def run(policy, profile, reps):
         "ingress-envoy", "envoy.yaml", render_ingress_envoy(out_dir, policy)
     )
 
-    kubectl("apply", "-f", str(DEPLOY / "backend.yaml"))
-    kubectl("apply", "-f", str(DEPLOY / "ingress.yaml"))
+    scale_down_backends(image_tag)
+    kubectl("apply", "-f", "-", input=render_manifest("backend.yaml", image_tag))
+    kubectl("apply", "-f", "-", input=render_manifest("ingress.yaml", image_tag))
     kubectl("rollout", "restart", "deploy/ingress")  # pick up the new policy ConfigMap
     for dep in ("backend-fast", "backend-medium", "backend-slow", "ingress"):
-        kubectl("rollout", "status", f"deploy/{dep}", "--timeout=120s")
+        kubectl("rollout", "status", f"deploy/{dep}", "--timeout=300s")
 
     with port_forward("svc/ingress", "9901:9901"):
         pool = backend_pool_cores()
@@ -242,18 +291,25 @@ def run(policy, profile, reps):
 def main():
     ap = argparse.ArgumentParser(description="k3s bench driver")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("build", help="build + load the images into k3s")
+    builder = sub.add_parser("build", help="build + load the images into k3s")
+    builder.add_argument("--tag", default=TAG)
+    builder.add_argument(
+        "--push", action="store_true", help="push to the testbed registry"
+    )
     runner = sub.add_parser("run", help="apply, drive Nighthawk, collect")
     runner.add_argument("--policy", default="prequal")
     runner.add_argument("--profile", default="realistic")
     runner.add_argument("--reps", type=int, default=1)
+    runner.add_argument(
+        "--image-tag", default=TAG, help="registry sha tag from `build --push`"
+    )
     sub.add_parser("down", help="delete the namespace")
     args = ap.parse_args()
 
     if args.cmd == "build":
-        build()
+        build(args.tag, args.push)
     elif args.cmd == "run":
-        run(args.policy, args.profile, args.reps)
+        run(args.policy, args.profile, args.reps, args.image_tag)
     else:
         sh("kubectl", "delete", "namespace", NS, "--ignore-not-found")
 
