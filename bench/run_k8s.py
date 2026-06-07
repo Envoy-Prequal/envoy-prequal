@@ -276,8 +276,15 @@ def antagonist(seed, duration, out_dir):
     try:
         yield
     finally:
+        # Chaos Mesh finalizers can stall the antagonist's own cleanup for minutes;
+        # never let that fail the run — kill it and delete its chaos objects directly
+        # (idempotent, and kubectl waits out the finalizers).
         proc.terminate()
-        proc.wait(timeout=60)
+        try:
+            proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        kubectl("delete", "stresschaos", "-l", "antagonist=1", "--ignore-not-found")
 
 
 def run(args, job):
