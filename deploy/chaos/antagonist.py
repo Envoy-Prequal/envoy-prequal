@@ -6,7 +6,8 @@ LOAD% into the pod's `service` container cgroup via a per-pod Chaos Mesh StressC
 OFF deletes it. The schedule is derived from --seed and sorted pod index, so equal
 seeds and fleet sizes reproduce the identical contention timeline. Start it before
 driving load (it waits for the backend pods to be Running); it removes all of its
-StressChaos objects on exit, SIGTERM included.
+StressChaos objects on exit, SIGTERM included. While running it serves Prometheus
+metrics on :9097: antagonist_load{pod} = injected load in cores (0 while OFF).
 """
 
 import argparse
@@ -15,7 +16,9 @@ import random
 import signal
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 NS = "prequal"
 SELECTOR = "app=prequal-backend"
@@ -25,6 +28,32 @@ WORKERS = 1  # stress-ng cpu workers per active pod
 LOAD = 40  # % of one CPU each worker consumes while ON
 DUTY = MEAN_ON / (MEAN_ON + MEAN_OFF)
 DEVNULL = subprocess.DEVNULL
+METRICS_PORT = 9097
+ACTIVE = {}  # pod -> injected load in cores, served by the metrics endpoint
+
+
+class Metrics(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = "".join(
+            f'antagonist_load{{pod="{p}"}} {v}\n' for p, v in sorted(ACTIVE.items())
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; version=0.0.4")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+def serve_metrics():
+    """Best-effort: a failed bind disables metrics but never the run."""
+    try:
+        srv = ThreadingHTTPServer(("", METRICS_PORT), Metrics)
+    except OSError as e:
+        print(f"antagonist: metrics disabled ({e})", flush=True)
+        return
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 
 def kc(args, **kw):
@@ -97,6 +126,7 @@ def manifest(pod):
 
 
 def stress(pod, on):
+    ACTIVE[pod] = WORKERS * LOAD / 100 if on else 0.0
     if on:
         kc(["apply", "-f", "-"], input=manifest(pod), stdout=DEVNULL)
     else:
@@ -107,6 +137,8 @@ def stress(pod, on):
 
 
 def cleanup():
+    for p in ACTIVE:
+        ACTIVE[p] = 0.0
     kc(
         ["delete", "stresschaos", "-l", "antagonist=1", "--ignore-not-found"],
         stdout=DEVNULL,
@@ -139,6 +171,8 @@ def main():
         signal.SIGTERM, lambda *_: sys.exit(0)
     )  # SIGTERM -> finally -> cleanup
     names = wait_pods()
+    ACTIVE.update({n: 0.0 for n in names})
+    serve_metrics()
     events = schedule(len(names), a.duration, random.Random(a.seed))
     print(
         f"antagonist: {len(names)} pods, {len(events)} events, "
