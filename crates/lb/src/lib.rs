@@ -1,15 +1,16 @@
-// Needed for declare_load_balancer_init_functions
 #![allow(unpredictable_function_pointer_comparisons)]
 
 mod config;
+mod metrics;
 pub mod probe_pool;
 mod prober;
 
 use crate::config::PrequalLbConfig as LbConfig;
+use crate::metrics::{LbStats, PendingMetrics, PendingMetricsHandle, Recorder};
 use crate::prober::ProberState;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use rand::RngExt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 fn program_init() -> bool {
@@ -19,13 +20,15 @@ fn program_init() -> bool {
 fn new_lb_config(
   _name: &str,
   _config: &[u8],
-  _envoy_lb_config: Arc<dyn EnvoyLbConfig>,
+  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
 ) -> Option<Box<dyn LoadBalancerConfig>> {
-  // Envoy's lb_policy_config Any with a custom @type is silently stripped
-  // (no registered descriptor), so _config is always empty in practice. The
-  // LB reads its config from an out-of-band file instead.
+  // Envoy strips the lb_policy_config Any (no registered descriptor), so
+  // _config is always empty; config comes from a file instead.
   let lb_config = config::load();
+  let stats = LbStats::register(&*envoy_lb_config)?;
+
   Some(Box::new(PrequalLbConfig {
+    envoy_lb_config,
     probe_pool: Arc::new(Mutex::new(probe_pool::ProbePool::new(
       lb_config.effective_pool_size(),
       Duration::from_millis(lb_config.effective_max_age_ms()),
@@ -33,6 +36,8 @@ fn new_lb_config(
       lb_config.effective_r_remove(),
       lb_config.effective_q_rif(),
     ))),
+    stats,
+    pending: Arc::new(Mutex::new(PendingMetrics::default())),
     lb_config,
   }))
 }
@@ -40,8 +45,11 @@ fn new_lb_config(
 declare_load_balancer_init_functions!(program_init, new_lb_config);
 
 struct PrequalLbConfig {
+  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
   lb_config: LbConfig,
+  stats: Arc<LbStats>,
+  pending: PendingMetricsHandle,
 }
 
 impl LoadBalancerConfig for PrequalLbConfig {
@@ -49,6 +57,11 @@ impl LoadBalancerConfig for PrequalLbConfig {
     Box::new(PrequalLoadBalancer {
       probe_pool: self.probe_pool.clone(),
       prober_state: ProberState::new(),
+      recorder: Recorder::new(
+        self.envoy_lb_config.clone(),
+        self.stats.clone(),
+        self.pending.clone(),
+      ),
       probe_rate: self.lb_config.effective_probe_rate(),
     })
   }
@@ -57,33 +70,64 @@ impl LoadBalancerConfig for PrequalLbConfig {
 struct PrequalLoadBalancer {
   probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
   prober_state: ProberState,
+  recorder: Recorder,
   probe_rate: f64,
 }
 
 impl LoadBalancer for PrequalLoadBalancer {
   fn choose_host(&mut self, envoy_lb: &dyn EnvoyLoadBalancer) -> Option<HostSelection> {
+    let t0 = Instant::now();
+
     let healthy_host_count = envoy_lb.get_healthy_hosts_count(0);
     if healthy_host_count == 0 {
       return None;
     }
+
+    self.recorder.drain_pending();
 
     prober::send_probes(
       envoy_lb,
       &mut self.prober_state,
       self.probe_rate,
       healthy_host_count,
-      self.probe_pool.clone(),
+      &self.recorder.prober_context(self.probe_pool.clone()),
     );
 
-    let mut pool = self.probe_pool.lock().unwrap();
-
-    let selected_index = if pool.len() >= 2 {
-      pool
-        .select_replica(Instant::now())
-        .unwrap_or_else(|| rand::rng().random_range(0 .. healthy_host_count) as u32)
+    // A prober panic under lock poisons the pool permanently; unwrapping would
+    // panic choose_host on every request and kill the LB. The pool has no broken
+    // invariant on panic, so recover the guard and keep serving.
+    let mut pool = self
+      .probe_pool
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
+    // Below 2 probes, HCL has nothing to compare; fall back to uniform random.
+    let selection = if pool.len() >= 2 {
+      pool.select_replica()
     } else {
-      rand::rng().random_range(0 .. healthy_host_count) as u32
+      None
     };
+    // `picked` is `Some` only on the HCL path: `on_query` applies self-send
+    // compensation to it, which must not fire for a uniform-random fallback
+    // even if the random index happens to match a pooled probe.
+    let (selected_index, picked) = match selection {
+      Some((idx, partition)) => {
+        self.recorder.record_hcl_pick(&pool, partition);
+        (idx, Some(idx))
+      },
+      None => {
+        self.recorder.record_random_fallback();
+        (rand::rng().random_range(0 .. healthy_host_count) as u32, None)
+      },
+    };
+    let report = pool.on_query(Instant::now(), picked);
+    let pool_len = pool.len();
+    drop(pool);
+
+    self.recorder.record_eviction(
+      &report,
+      pool_len,
+      t0.elapsed().as_micros().min(u64::MAX as u128) as u64,
+    );
 
     Some(HostSelection::at_default_priority(selected_index))
   }
