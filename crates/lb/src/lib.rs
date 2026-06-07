@@ -116,7 +116,10 @@ impl LoadBalancer for PrequalLoadBalancer {
       },
       None => {
         self.recorder.record_random_fallback();
-        (rand::rng().random_range(0 .. healthy_host_count) as u32, None)
+        (
+          rand::rng().random_range(0 .. healthy_host_count) as u32,
+          None,
+        )
       },
     };
     let report = pool.on_query(Instant::now(), picked);
