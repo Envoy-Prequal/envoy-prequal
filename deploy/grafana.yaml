@@ -1,0 +1,53 @@
+# Grafana for the testbed, served under the bench server's /grafana sub-path and
+# reading the in-cluster Prometheus. Dashboards come from the `grafana-dashboards`
+# ConfigMap:
+#   kubectl -n prequal create configmap grafana-dashboards \
+#     --from-file=monitoring/grafana/dashboards/ --dry-run=client -o yaml | kubectl apply -f -
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: grafana-provisioning, namespace: prequal }
+data:
+  datasource.yml: |
+    apiVersion: 1
+    datasources:
+      - { name: Prometheus, type: prometheus, url: "http://prometheus:9090", isDefault: true }
+  dashboards.yml: |
+    apiVersion: 1
+    providers:
+      - { name: default, type: file, options: { path: /var/lib/grafana/dashboards } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: grafana, namespace: prequal }
+spec:
+  selector: { app: grafana }
+  ports: [{ port: 3000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: grafana, namespace: prequal }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: grafana } }
+  template:
+    metadata: { labels: { app: grafana } }
+    spec:
+      nodeSelector: { prequal/role: client }
+      volumes:
+        - { name: provisioning, configMap: { name: grafana-provisioning } }
+        - { name: dashboards, configMap: { name: grafana-dashboards } }
+      containers:
+        - name: grafana
+          image: grafana/grafana:12.0.1
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: GF_SERVER_ROOT_URL, value: "%(protocol)s://%(domain)s/grafana" }
+            - { name: GF_SERVER_SERVE_FROM_SUB_PATH, value: "true" }
+          ports: [{ containerPort: 3000 }]
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+          volumeMounts:
+            - { name: provisioning, mountPath: /etc/grafana/provisioning/datasources/datasource.yml, subPath: datasource.yml }
+            - { name: provisioning, mountPath: /etc/grafana/provisioning/dashboards/dashboards.yml, subPath: dashboards.yml }
+            - { name: dashboards, mountPath: /var/lib/grafana/dashboards }
