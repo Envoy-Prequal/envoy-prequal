@@ -11,7 +11,7 @@ from pathlib import Path
 RESULTS = Path(__file__).resolve().parent / "results"
 PCTS = ["p50", "p95", "p99", "p999"]
 LATENCY = "benchmark_http_client.request_to_response"
-COLS = ["policy", "date", "rps", "sent", "non_2xx", *PCTS, "reps", "cpu%"]
+COLS = ["policy", "profile", "date", "rps", "sent", "non_2xx", *PCTS, "reps", "cpu%"]
 Z95 = 1.96  # normal z-score for a 95% confidence interval
 TIMESTAMP = "%Y%m%dT%H%M%SZ"  # run-dir suffix written by the drivers
 
@@ -28,20 +28,25 @@ def mean_ci(values):
 
 
 def ident(name):
-    """Split '<policy>-<profile>-<timestamp>' into a policy and readable date."""
+    """Split '<policy>-<profile>-<timestamp>' into its parts and a readable date."""
     try:
-        policy, _profile, ts = name.rsplit("-", 2)
+        policy, profile, ts = name.rsplit("-", 2)
         date = dt.datetime.strptime(ts, TIMESTAMP).strftime("%Y-%m-%d %H:%M")
-        return policy, date
+        return policy, profile, date
     except ValueError:
-        return name, "-"
+        return name, "-", "-"
 
 
 def load(run_dir):
-    policy, date = ident(run_dir.name)
+    policy, profile, date = ident(run_dir.name)
     paths = sorted(run_dir.glob("rep*/summary.json")) or [run_dir / "summary.json"]
     if not paths[0].exists():
-        return {"policy": policy, "date": date, **{col: "errored" for col in COLS[2:]}}
+        return {
+            "policy": policy,
+            "profile": profile,
+            "date": date,
+            **{col: "errored" for col in COLS[3:]},
+        }
 
     summaries = [json.loads(p.read_text()) for p in paths]
     totals = [s["counters"].get("upstream_rq_total", 0) for s in summaries]
@@ -55,6 +60,7 @@ def load(run_dir):
     ]
     return {
         "policy": policy,
+        "profile": profile,
         "date": date,
         "rps": mean_ci(rps) if rps else "-",
         "sent": sum(totals),
