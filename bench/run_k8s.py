@@ -316,12 +316,9 @@ def run(args, job):
                 dest = out_dir / f"rep{i:02d}" if reps > 1 else out_dir
                 dest.mkdir(parents=True, exist_ok=True)
                 try:  # admin calls are best-effort — the result comes from the Nighthawk
-                    post(
-                        "/reset_counters"
-                    )  # logs, so a dropped port-forward over a long
-                    stats = get("/stats", timeout=10)  # multi-rep run must not abort it
-                except OSError:
-                    stats = ""
+                    post("/reset_counters")  # logs, so a dropped port-forward over a
+                except OSError:  # long multi-rep run must not abort it
+                    pass
                 cpu0, ant0, clock0 = (
                     backend_cpu_usec(),
                     antagonist_core_sec(),
@@ -333,6 +330,10 @@ def run(args, job):
                     antagonist_core_sec(),
                     time.monotonic(),
                 )
+                try:  # the rep's ingress counters; reset above, snapshotted after
+                    stats = get("/stats", timeout=10)
+                except OSError:
+                    stats = ""
                 summary = summarize(nighthawk)
                 summary["duration_s"] = next(
                     (
