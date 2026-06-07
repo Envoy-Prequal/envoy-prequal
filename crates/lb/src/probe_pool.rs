@@ -1,6 +1,5 @@
-use std::time::{Duration, Instant};
-
 use crate::metrics::Recorder;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProbeEntry {
@@ -28,16 +27,6 @@ impl ProbeEntry {
 pub enum HclClassification {
   Hot,
   Cold,
-}
-
-/// Evictions performed during one `on_query` call, returned so the caller can
-/// bump counters without `ProbePool` depending on Envoy SDK types.
-#[derive(Default, Clone, Debug, PartialEq, Eq)]
-pub struct EvictReport {
-  pub oldest: u32,
-  pub worst: u32,
-  pub expired: u32,
-  pub reuse_budget: u32,
 }
 
 #[derive(Clone)]
@@ -139,7 +128,8 @@ impl ProbePool {
       return None;
     }
 
-    let pos = self.select_by_hcl(self.q_rif, recorder)?;
+    let (pos, hcl_classification) = self.select_by_hcl(self.q_rif)?;
+    recorder.record_hcl_pick(self, hcl_classification);
     let selected_replica_idx = self.entries[pos].replica_idx;
     self.mark_used(pos);
     self.evict_per_query(recorder);
@@ -258,7 +248,7 @@ impl ProbePool {
       return;
     }
 
-    if let Some((pos, _)) = self.select_by_inverse_hcl(self.q_rif, recorder) {
+    if let Some((pos, hcl_classification)) = self.select_by_inverse_hcl(self.q_rif) {
       self.entries.swap_remove(pos);
     }
   }
@@ -284,7 +274,7 @@ impl ProbePool {
   }
 
 
-  fn select_by_hcl(&mut self, q_rif: f32, recorder: &Recorder) -> Option<usize> {
+  fn select_by_hcl(&mut self, q_rif: f32) -> Option<(usize, HclClassification)> {
     if self.entries.is_empty() {
       return None;
     }
@@ -292,8 +282,7 @@ impl ProbePool {
 
     if boundary_index == 0 {
       // "if all probes in the pool are hot, then the one with lowest RIF is chosen"
-      recorder.record_hcl_pick(self, HclClassification::Hot);
-      Some(0)
+      Some((0, HclClassification::Hot))
     } else {
       // "otherwise, the cold probe with the lowest latency is chosen.
       let pos = self.entries[.. boundary_index]
@@ -302,12 +291,11 @@ impl ProbePool {
         .min_by_key(|(_, a)| a.latency_us)
         .unwrap()
         .0;
-      recorder.record_hcl_pick(self, HclClassification::Cold);
-      Some(pos)
+      Some((pos, HclClassification::Cold))
     }
   }
 
-  fn select_by_inverse_hcl(&mut self, q_rif: f32, recorder: &Recorder) -> Option<(usize, HclClassification)> {
+  fn select_by_inverse_hcl(&mut self, q_rif: f32) -> Option<(usize, HclClassification)> {
     if self.entries.is_empty() {
       return None;
     }

@@ -22,8 +22,9 @@ fn new_lb_config(
   _config: &[u8],
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
 ) -> Option<Box<dyn LoadBalancerConfig>> {
-  // Envoy strips the lb_policy_config Any (no registered descriptor), so
-  // _config is always empty; config comes from a file instead.
+  // Envoy's lb_policy_config Any with a custom @type is silently stripped
+  // (no registered descriptor), so _config is always empty in practice. The
+  // LB reads its config from an out-of-band file instead.
   let lb_config = config::load();
   let stats = LbStats::register(&*envoy_lb_config)?;
 
