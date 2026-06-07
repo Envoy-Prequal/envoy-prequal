@@ -6,7 +6,7 @@ pub mod probe_pool;
 mod prober;
 
 use crate::config::PrequalLbConfig as LbConfig;
-use crate::logger::{Logger, NopLogger};
+use crate::logger::{EnvoyLogger, LbStats, Logger, PendingMetrics, PendingMetricsHandle};
 use crate::prober::{ProberContext, ProberState};
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use rand::RngExt;
@@ -20,13 +20,15 @@ fn program_init() -> bool {
 fn new_lb_config(
   _name: &str,
   _config: &[u8],
-  _envoy_lb_config: Arc<dyn EnvoyLbConfig>,
+  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
 ) -> Option<Box<dyn LoadBalancerConfig>> {
   // Envoy strips the lb_policy_config Any (no registered descriptor), so
   // _config is always empty; config comes from a file instead.
   let lb_config = config::load();
+  let stats = LbStats::register(&*envoy_lb_config)?;
 
   Some(Box::new(PrequalLbConfig {
+    envoy_lb_config,
     probe_pool: Arc::new(Mutex::new(probe_pool::ProbePool::new(
       lb_config.effective_pool_size(),
       Duration::from_millis(lb_config.effective_max_age_ms()),
@@ -34,6 +36,8 @@ fn new_lb_config(
       lb_config.effective_r_remove(),
       lb_config.effective_q_rif(),
     ))),
+    stats,
+    pending: Arc::new(Mutex::new(PendingMetrics::default())),
     lb_config,
   }))
 }
@@ -41,14 +45,22 @@ fn new_lb_config(
 declare_load_balancer_init_functions!(program_init, new_lb_config);
 
 struct PrequalLbConfig {
+  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
   lb_config: LbConfig,
+  stats: Arc<LbStats>,
+  pending: PendingMetricsHandle,
 }
 
 impl LoadBalancerConfig for PrequalLbConfig {
   fn new_load_balancer(&self, _envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
-    // No-op metrics for now; the Envoy-backed logger is wired in a later commit.
-    let logger: Arc<dyn Logger> = Arc::new(NopLogger);
+    // Per-worker emitter; the shared stat handles + pending queue come from the
+    // config, `seen_replicas` is worker-local.
+    let logger: Arc<dyn Logger> = Arc::new(EnvoyLogger::new(
+      self.envoy_lb_config.clone(),
+      self.stats.clone(),
+      self.pending.clone(),
+    ));
     Box::new(PrequalLoadBalancer {
       probe_pool: self.probe_pool.clone(),
       prober_state: ProberState::new(),
