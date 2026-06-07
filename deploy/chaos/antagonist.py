@@ -7,7 +7,9 @@ OFF deletes it. The schedule is derived from --seed and sorted pod index, so equ
 seeds and fleet sizes reproduce the identical contention timeline. Start it before
 driving load (it waits for the backend pods to be Running); it removes all of its
 StressChaos objects on exit, SIGTERM included. While running it serves Prometheus
-metrics on :9097: antagonist_load{pod} = injected load in cores (0 while OFF).
+metrics on :9097: antagonist_load{pod} = injected load in cores (0 while OFF), and
+antagonist_core_seconds_total = cumulative injected work across the fleet, which
+lets the bench driver report service utilization net of the antagonist.
 """
 
 import argparse
@@ -30,12 +32,25 @@ DUTY = MEAN_ON / (MEAN_ON + MEAN_OFF)
 DEVNULL = subprocess.DEVNULL
 METRICS_PORT = 9097
 ACTIVE = {}  # pod -> injected load in cores, served by the metrics endpoint
+INJECTED = [0.0, time.monotonic()]  # fleet-total injected core-seconds, last update
+
+
+def account():
+    """Fold the injection since the last rate change into the total; the rate is
+    constant between changes, so this integrates the step function exactly."""
+    now = time.monotonic()
+    INJECTED[0] += sum(ACTIVE.values()) * (now - INJECTED[1])
+    INJECTED[1] = now
 
 
 class Metrics(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = "".join(
-            f'antagonist_load{{pod="{p}"}} {v}\n' for p, v in sorted(ACTIVE.items())
+        total = INJECTED[0] + sum(ACTIVE.values()) * (time.monotonic() - INJECTED[1])
+        body = (
+            "".join(
+                f'antagonist_load{{pod="{p}"}} {v}\n' for p, v in sorted(ACTIVE.items())
+            )
+            + f"antagonist_core_seconds_total {total:.3f}\n"
         ).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; version=0.0.4")
@@ -126,6 +141,7 @@ def manifest(pod):
 
 
 def stress(pod, on):
+    account()
     ACTIVE[pod] = WORKERS * LOAD / 100 if on else 0.0
     if on:
         kc(["apply", "-f", "-"], input=manifest(pod), stdout=DEVNULL)
@@ -137,6 +153,7 @@ def stress(pod, on):
 
 
 def cleanup():
+    account()
     for p in ACTIVE:
         ACTIVE[p] = 0.0
     kc(

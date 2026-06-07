@@ -52,7 +52,11 @@ def load(run_dir):
     totals = [s["counters"].get("upstream_rq_total", 0) for s in summaries]
     ok = sum(s["counters"].get("benchmark.http_2xx", 0) for s in summaries)
     latencies = [s["statistics"][LATENCY]["percentiles_ms"] for s in summaries]
-    cpu = [s["backend_cpu"]["pct_pool"] for s in summaries if "backend_cpu" in s]
+    cpu = [
+        s["backend_cpu"].get("pct_alloc", s["backend_cpu"].get("pct_pool"))
+        for s in summaries
+        if "backend_cpu" in s
+    ]
     rps = [
         round(total / s["duration_s"], 1)
         for total, s in zip(totals, summaries)

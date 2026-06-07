@@ -11,6 +11,7 @@ import datetime as dt
 import json
 import subprocess
 import time
+import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -73,6 +74,22 @@ def backend_cpu_usec():
         return total or None
     except (subprocess.CalledProcessError, ValueError, KeyError):
         return None
+
+
+def antagonist_core_sec():
+    """Cumulative core-seconds injected by a running antagonist (its :9097 metrics,
+    both processes run on the control node); 0.0 when none runs, so clean runs need
+    no special casing and keep their historical meaning."""
+    try:
+        with urllib.request.urlopen("http://localhost:9097", timeout=2) as resp:
+            lines = resp.read().decode().splitlines()
+        return next(
+            float(line.rsplit(" ", 1)[1])
+            for line in lines
+            if line.startswith("antagonist_core_seconds_total")
+        )
+    except (OSError, ValueError, StopIteration):
+        return 0.0
 
 
 def backend_pool_cores():
@@ -262,9 +279,17 @@ def run(policy, profile, reps, image_tag, job):
                 stats = get("/stats", timeout=10)  # multi-rep run must not abort it
             except OSError:
                 stats = ""
-            cpu0, clock0 = backend_cpu_usec(), time.monotonic()
+            cpu0, ant0, clock0 = (
+                backend_cpu_usec(),
+                antagonist_core_sec(),
+                time.monotonic(),
+            )
             nighthawk = nighthawk_json(job)
-            cpu1, clock1 = backend_cpu_usec(), time.monotonic()
+            cpu1, ant1, clock1 = (
+                backend_cpu_usec(),
+                antagonist_core_sec(),
+                time.monotonic(),
+            )
             summary = summarize(nighthawk)
             summary["duration_s"] = next(
                 (
@@ -275,18 +300,25 @@ def run(policy, profile, reps, image_tag, job):
                 0.0,
             )
             if cpu0 is not None and cpu1 is not None and pool > 0:
+                # Utilization is service work over the allocation actually available
+                # to it: the antagonist burns inside the service cgroup, so its
+                # (exactly known) injection is subtracted from both sides.
                 cores = (cpu1 - cpu0) / 1e6 / (clock1 - clock0)
+                antagonist = (ant1 - ant0) / (clock1 - clock0)
                 summary["backend_cpu"] = {
                     "cores": round(cores, 2),
-                    "pct_pool": round(100 * cores / pool, 1),
+                    "antagonist_cores": round(antagonist, 2),
+                    "pct_alloc": round(
+                        100 * (cores - antagonist) / (pool - antagonist), 1
+                    ),
                 }
             if stats:
                 (dest / "envoy_stats.txt").write_text(stats)
             (dest / "nighthawk.json").write_text(json.dumps(nighthawk, indent=2))
             (dest / "summary.json").write_text(json.dumps(summary, indent=2))
-            cpu = summary.get("backend_cpu", {}).get("pct_pool")
+            cpu = summary.get("backend_cpu", {}).get("pct_alloc")
             warn = "  WARN <70%" if cpu is not None and cpu < 70 else ""
-            print(f"rep {i + 1}/{reps}: {dest}  backend_cpu={cpu}% pool{warn}")
+            print(f"rep {i + 1}/{reps}: {dest}  backend_cpu={cpu}% of alloc{warn}")
     print(f"=> {replicas} backends, {reps} rep(s) in {out_dir}")
 
 
