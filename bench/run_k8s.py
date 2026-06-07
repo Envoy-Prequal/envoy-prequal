@@ -337,12 +337,12 @@ def run(args, job):
                     # to it: the antagonist burns inside the service cgroup, so its
                     # (exactly known) injection is subtracted from both sides.
                     cores = (cpu1 - cpu0) / 1e6 / (clock1 - clock0)
-                    antagonist = (ant1 - ant0) / (clock1 - clock0)
+                    injected = (ant1 - ant0) / (clock1 - clock0)
                     summary["backend_cpu"] = {
                         "cores": round(cores, 2),
-                        "antagonist_cores": round(antagonist, 2),
+                        "antagonist_cores": round(injected, 2),
                         "pct_alloc": round(
-                            100 * (cores - antagonist) / (pool - antagonist), 1
+                            100 * (cores - injected) / (pool - injected), 1
                         ),
                     }
                 if stats:
