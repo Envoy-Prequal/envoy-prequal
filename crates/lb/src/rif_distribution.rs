@@ -64,7 +64,7 @@ impl RifDistribution {
   }
 
   pub fn get_rif_threshold(&self) -> u32 {
-    let n = self.samples.len() as f64;
+    let n = (self.samples.len() as f64).max(1.0);
     let mean = self.rif_acc as f64 / n;
     let variance = (self.rif_sq_acc as f64 / n) - mean.powi(2);
     (mean + self.icdf_p * variance.sqrt()) as u32
