@@ -144,22 +144,12 @@ def render_manifest(path, tag):
     return text
 
 
-def scale_down_backends(tag):
-    """Replacing backend images via a rolling update can deadlock: every pinned core
-    is occupied and the per-tier topology spread is hard, so a replacement pod can end
-    up allowed only on a node with no free core. Scale to zero first — replacements
-    then never race the old pods for cores."""
-    want = image_ref("prequal-backend", tag)
-    have = kubectl(
-        "get",
-        "deploy",
-        "backend-fast",
-        "-o",
-        "jsonpath={.spec.template.spec.containers[0].image}",
-        capture_output=True,
-    ).stdout
-    if want == have:
-        return
+def scale_down_backends():
+    """Every run starts on a fresh fleet. Backend state survives a run (timed-out
+    requests keep computing, so queues drain for minutes and overload leaves heaps
+    near the memory limit), and replacing images via a rolling update can deadlock
+    on the zero-headroom fleet (every pinned core occupied + hard topology spread).
+    Scaling to zero clears both; the apply restores the manifest replica counts."""
     kubectl(
         "scale",
         "deploy",
@@ -254,7 +244,7 @@ def run(policy, profile, reps, image_tag, job):
         "ingress-envoy", "envoy.yaml", render_ingress_envoy(out_dir, policy)
     )
 
-    scale_down_backends(image_tag)
+    scale_down_backends()
     kubectl("apply", "-f", "-", input=render_manifest("backend.yaml", image_tag))
     kubectl("apply", "-f", "-", input=render_manifest("ingress.yaml", image_tag))
     kubectl("rollout", "restart", "deploy/ingress")  # pick up the new policy ConfigMap
