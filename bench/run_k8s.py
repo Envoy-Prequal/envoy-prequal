@@ -31,8 +31,10 @@ NIGHTHAWK_CONCURRENCY = 4  # workers; sized to the Job's pinned cores
 # 70% pool utilization are flagged in the run log.
 
 
-def sh(*args, check=True, **kwargs):
-    return subprocess.run(args, check=check, text=True, **kwargs)
+def sh(*args, check=True, timeout=120, **kwargs):
+    # Default per-call timeout so a stalled kubectl/API request fails fast instead of
+    # hanging the whole run (and the server queue behind it) indefinitely.
+    return subprocess.run(args, check=check, text=True, timeout=timeout, **kwargs)
 
 
 def kubectl(*args, **kwargs):
@@ -72,7 +74,12 @@ def backend_cpu_usec():
                             // 1000
                         )
         return total or None
-    except (subprocess.CalledProcessError, ValueError, KeyError):
+    except (
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+        ValueError,
+        KeyError,
+    ):
         return None
 
 
@@ -181,10 +188,11 @@ def reset_backends(image_tag):
         "app=prequal-backend",
         "--timeout=180s",
         check=False,
+        timeout=240,
     )
     kubectl("apply", "-f", "-", input=render_manifest("backend.yaml", image_tag))
     for dep in tiers:
-        kubectl("rollout", "status", f"deploy/{dep}", "--timeout=300s")
+        kubectl("rollout", "status", f"deploy/{dep}", "--timeout=300s", timeout=360)
 
 
 @contextmanager
@@ -309,7 +317,7 @@ def run(args, job):
 
     kubectl("apply", "-f", "-", input=render_manifest("ingress.yaml", args.image_tag))
     kubectl("rollout", "restart", "deploy/ingress")  # pick up the new policy ConfigMap
-    kubectl("rollout", "status", "deploy/ingress", "--timeout=300s")
+    kubectl("rollout", "status", "deploy/ingress", "--timeout=300s", timeout=360)
 
     replicas = 0
     with port_forward("svc/ingress", "9901:9901"):
