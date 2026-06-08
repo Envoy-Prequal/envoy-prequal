@@ -31,8 +31,8 @@ NIGHTHAWK_CONCURRENCY = 4  # workers; sized to the Job's pinned cores
 # 70% pool utilization are flagged in the run log.
 
 
-def sh(*args, **kwargs):
-    return subprocess.run(args, check=True, text=True, **kwargs)
+def sh(*args, check=True, **kwargs):
+    return subprocess.run(args, check=check, text=True, **kwargs)
 
 
 def kubectl(*args, **kwargs):
@@ -161,23 +161,30 @@ def render_manifest(path, tag):
     return text
 
 
-def scale_down_backends():
-    """Every run starts on a fresh fleet. Backend state survives a run (timed-out
-    requests keep computing, so queues drain for minutes and overload leaves heaps
-    near the memory limit), and replacing images via a rolling update can deadlock
-    on the zero-headroom fleet (every pinned core occupied + hard topology spread).
-    Scaling to zero clears both; the apply restores the manifest replica counts."""
-    kubectl(
-        "scale",
-        "deploy",
-        "backend-fast",
-        "backend-medium",
-        "backend-slow",
-        "--replicas=0",
+def reset_backends(image_tag):
+    """Bring up a fresh backend fleet (called per rep, so reps are independent).
+    Backend state survives a rep — timed-out requests keep computing, so queues drain
+    for minutes and overload leaves heaps near the memory limit — and a rolling image
+    swap can deadlock on the zero-headroom fleet (every pinned core occupied + hard
+    topology spread). Scaling to zero first clears both and avoids the deadlock; the
+    apply restores the manifest replica counts. Tolerant of a not-yet-created fleet."""
+    tiers = ("backend-fast", "backend-medium", "backend-slow")
+    sh("kubectl", "-n", NS, "scale", "deploy", *tiers, "--replicas=0", check=False)
+    sh(
+        "kubectl",
+        "-n",
+        NS,
+        "wait",
+        "--for=delete",
+        "pod",
+        "-l",
+        "app=prequal-backend",
+        "--timeout=180s",
+        check=False,
     )
-    kubectl(
-        "wait", "--for=delete", "pod", "-l", "app=prequal-backend", "--timeout=180s"
-    )
+    kubectl("apply", "-f", "-", input=render_manifest("backend.yaml", image_tag))
+    for dep in tiers:
+        kubectl("rollout", "status", f"deploy/{dep}", "--timeout=300s")
 
 
 @contextmanager
@@ -300,24 +307,25 @@ def run(args, job):
         "ingress-envoy", "envoy.yaml", render_ingress_envoy(out_dir, policy)
     )
 
-    scale_down_backends()
-    kubectl("apply", "-f", "-", input=render_manifest("backend.yaml", args.image_tag))
     kubectl("apply", "-f", "-", input=render_manifest("ingress.yaml", args.image_tag))
     kubectl("rollout", "restart", "deploy/ingress")  # pick up the new policy ConfigMap
-    for dep in ("backend-fast", "backend-medium", "backend-slow", "ingress"):
-        kubectl("rollout", "status", f"deploy/{dep}", "--timeout=300s")
+    kubectl("rollout", "status", "deploy/ingress", "--timeout=300s")
 
+    replicas = 0
     with port_forward("svc/ingress", "9901:9901"):
-        pool = backend_pool_cores()
-        replicas = wait_fleet(int(pool))
-        ceiling = reps * (args.duration + 120) + 120  # outlives the reps; then killed
-        with antagonist(args.antagonist_seed, ceiling, out_dir):
-            for i in range(reps):
-                dest = out_dir / f"rep{i:02d}" if reps > 1 else out_dir
-                dest.mkdir(parents=True, exist_ok=True)
-                try:  # admin calls are best-effort — the result comes from the Nighthawk
-                    post("/reset_counters")  # logs, so a dropped port-forward over a
-                except OSError:  # long multi-rep run must not abort it
+        for i in range(reps):
+            dest = out_dir / f"rep{i:02d}" if reps > 1 else out_dir
+            dest.mkdir(parents=True, exist_ok=True)
+            # A fresh fleet PER REP: backend heap/queue/ghost-work never carry across
+            # reps, so each rep is an independent sample. The antagonist restarts too
+            # (the pods it stresses are new each rep) and is reseeded identically.
+            reset_backends(args.image_tag)
+            pool = backend_pool_cores()
+            replicas = wait_fleet(int(pool))
+            with antagonist(args.antagonist_seed, args.duration + 120, dest):
+                try:  # admin calls are best-effort — the result comes from the
+                    post("/reset_counters")  # Nighthawk logs, not the ingress counters
+                except OSError:
                     pass
                 cpu0, ant0, clock0 = (
                     backend_cpu_usec(),
