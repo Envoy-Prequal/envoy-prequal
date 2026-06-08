@@ -291,15 +291,24 @@ def antagonist(seed, duration, out_dir):
     try:
         yield
     finally:
-        # Chaos Mesh finalizers can stall the antagonist's own cleanup for minutes;
-        # never let that fail the run — kill it and delete its chaos objects directly
-        # (idempotent, and kubectl waits out the finalizers).
+        # Teardown must never fail the run. The antagonist removes its own StressChaos
+        # on SIGTERM; this is a backstop. Chaos Mesh finalizers can stall a blocking
+        # delete for minutes, so fire it and don't wait (objects GC asynchronously, and
+        # the next rep's fresh fleet is unaffected by stale chaos on deleted pods).
         proc.terminate()
         try:
             proc.wait(timeout=60)
         except subprocess.TimeoutExpired:
             proc.kill()
-        kubectl("delete", "stresschaos", "-l", "antagonist=1", "--ignore-not-found")
+        kubectl(
+            "delete",
+            "stresschaos",
+            "-l",
+            "antagonist=1",
+            "--ignore-not-found",
+            "--wait=false",
+            check=False,
+        )
 
 
 def run(args, job):
