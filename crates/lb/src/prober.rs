@@ -1,5 +1,6 @@
 use crate::metrics::ProbeRecorder;
 use crate::probe_pool::{ProbeEntry, ProbePool};
+use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
 use prequal_common::ProbePayload;
 use rand::rngs::ThreadRng;
@@ -59,6 +60,7 @@ pub fn send_probes(
   probe_rate: f64,
   healthy_host_count: usize,
   probe_pool: Arc<Mutex<ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
   recorder: Arc<dyn ProbeRecorder + Send + Sync>,
 ) {
   let handle = PROBER_RUNTIME.handle();
@@ -90,7 +92,7 @@ pub fn send_probes(
   // let _ = envoy_lb_config.increment_counter(stats.probe.sent, replica_ips.len() as u64);
 
   handle.spawn(async move {
-    send_probes_and_update_pool(replica_ips, probe_pool, recorder).await;
+    send_probes_and_update_pool(replica_ips, probe_pool, rif_distribution, recorder).await;
   });
 }
 
@@ -108,6 +110,7 @@ fn pick_replicas_to_probe(probe_amount: usize, healthy_host_count: usize) -> Vec
 async fn send_probes_and_update_pool(
   replicas: Vec<Replica>,
   probe_pool: Arc<Mutex<ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
   recorder: Arc<dyn ProbeRecorder + Send + Sync>,
 ) -> () {
   // Carry `Replica` with the result so a failure can be attributed to its
@@ -138,6 +141,10 @@ async fn send_probes_and_update_pool(
           .lock()
           .unwrap_or_else(PoisonError::into_inner)
           .push(entry, recorder.as_ref());
+        rif_distribution
+          .lock()
+          .unwrap_or_else(PoisonError::into_inner)
+          .push(probe_result.rif as u32);
         recorder.record_probe_ok(&replica, probe_result.rtt_us);
       },
       Err(_) => recorder.record_probe_timeout(&replica),

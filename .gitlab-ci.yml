@@ -109,14 +109,22 @@ black_check:
     - pip install black
     - python -m black --check $PWD
 
+# Combine tests + coverage: run cargo llvm-cov in the tests stage and publish cobertura
 cargo_test:
   image: rust:latest
   stage: tests
   extends: .rust_cache
   script:
-    - apt-get update
-    - apt-get -y install clang
-    - cargo test --workspace
+    - python3 .gitlab/cargo_test.py
+  coverage: '/Code Coverage: (\d+\.\d+)%/'
+  artifacts:
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+    paths:
+      - coverage.xml
+    expire_in: 30 days
 
 inclusive_language_check:
   image: homebrew/brew:master

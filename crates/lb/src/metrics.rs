@@ -1,4 +1,4 @@
-use crate::probe_pool::{HclClassification};
+use crate::probe_pool::HclClassification;
 use crate::prober;
 use envoy_proxy_dynamic_modules_rust_sdk::{
   EnvoyCounterId,
@@ -219,10 +219,7 @@ impl ProbeRecorder for Recorder {
 }
 
 impl Recorder {
-  pub fn new(
-    envoy_config: Arc<dyn EnvoyLbConfig>,
-    stats: Arc<LbStats>,
-  ) -> Self {
+  pub fn new(envoy_config: Arc<dyn EnvoyLbConfig>, stats: Arc<LbStats>) -> Self {
     Self {
       envoy_config,
       stats,

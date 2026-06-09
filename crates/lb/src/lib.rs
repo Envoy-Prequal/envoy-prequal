@@ -4,10 +4,13 @@ mod config;
 mod metrics;
 pub mod probe_pool;
 mod prober;
+mod rif_distribution;
 
 use crate::config::PrequalLbConfig as LbConfig;
 use crate::metrics::{LbStats, Recorder};
+use crate::probe_pool::ProbePool;
 use crate::prober::ProberState;
+use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use rand::RngExt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,11 +33,14 @@ fn new_lb_config(
 
   Some(Box::new(PrequalLbConfig {
     envoy_lb_config,
-    probe_pool: Arc::new(Mutex::new(probe_pool::ProbePool::new(
+    probe_pool: Arc::new(Mutex::new(ProbePool::new(
       lb_config.effective_pool_size(),
       Duration::from_millis(lb_config.effective_max_age_ms()),
       lb_config.effective_b_reuse(),
       lb_config.effective_r_remove(),
+    ))),
+    rif_distribution: Arc::new(Mutex::new(RifDistribution::new(
+      lb_config.effective_window_size(),
       lb_config.effective_q_rif(),
     ))),
     lb_config,
@@ -46,7 +52,8 @@ declare_load_balancer_init_functions!(program_init, new_lb_config);
 
 struct PrequalLbConfig {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
-  probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
+  probe_pool: Arc<Mutex<ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
   lb_config: LbConfig,
   stats: Arc<LbStats>,
 }
@@ -55,6 +62,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
   fn new_load_balancer(&self, _envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
     Box::new(PrequalLoadBalancer {
       probe_pool: self.probe_pool.clone(),
+      rif_distribution: self.rif_distribution.clone(),
       prober_state: ProberState::new(),
       probe_rate: self.lb_config.effective_probe_rate(),
       recorder: Arc::new(Recorder::new(
@@ -66,7 +74,8 @@ impl LoadBalancerConfig for PrequalLbConfig {
 }
 
 struct PrequalLoadBalancer {
-  probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
+  probe_pool: Arc<Mutex<ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
   prober_state: ProberState,
   probe_rate: f64,
   recorder: Arc<Recorder>,
@@ -94,8 +103,12 @@ impl LoadBalancer for PrequalLoadBalancer {
       self.probe_rate,
       healthy_host_count,
       self.probe_pool.clone(),
+      self.rif_distribution.clone(),
       self.recorder.clone(),
     );
+
+    // Lock acquired only temporarily, it gets unlocked immediately after this statement
+    let rif_threshold = self.rif_distribution.lock().unwrap().get_rif_threshold();
 
     // A prober panic under lock poisons the pool permanently; unwrapping would
     // panic choose_host on every request and kill the LB. The pool has no broken
@@ -108,7 +121,7 @@ impl LoadBalancer for PrequalLoadBalancer {
     // Below 2 probes, HCL has nothing to compare; fall back to uniform random.
     let selected_index = if pool.len() >= 2 {
       pool
-        .select_replica(Instant::now(), self.recorder.as_ref())
+        .select_replica(Instant::now(), rif_threshold, self.recorder.as_ref())
         .unwrap_or_else(|| backup_selection(healthy_host_count, &self.recorder))
     } else {
       backup_selection(healthy_host_count, &self.recorder)
