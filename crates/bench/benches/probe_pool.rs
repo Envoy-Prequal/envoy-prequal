@@ -23,13 +23,13 @@ fn generate_inputs(iterations: u64) -> ProbeInputs {
   let mut latency_a = Vec::with_capacity(iterations as usize);
   let mut latency_b = Vec::with_capacity(iterations as usize);
 
-  for _ in 0 .. iterations {
-    replica_a.push(rng.random_range(0 .. 1024) as u32);
-    replica_b.push(rng.random_range(0 .. 1024) as u32);
-    rif_a.push(rng.random_range(0 .. 1000) as u32);
-    rif_b.push(rng.random_range(0 .. 1000) as u32);
-    latency_a.push(rng.random_range(1 .. 200_000) as u32);
-    latency_b.push(rng.random_range(1 .. 200_000) as u32);
+  for _ in 0..iterations {
+    replica_a.push(rng.random_range(0..1024) as u32);
+    replica_b.push(rng.random_range(0..1024) as u32);
+    rif_a.push(rng.random_range(0..1000) as u32);
+    rif_b.push(rng.random_range(0..1000) as u32);
+    latency_a.push(rng.random_range(1..200_000) as u32);
+    latency_b.push(rng.random_range(1..200_000) as u32);
   }
 
   ProbeInputs {
@@ -46,7 +46,7 @@ fn exercise_probe_pool(iterations: u64, inputs: &ProbeInputs) {
   let mut pool = ProbePool::new(16, Duration::from_secs(60), 4.0, 0.5, 0.75);
   let start = Instant::now();
 
-  for i in 0 .. iterations {
+  for i in 0..iterations {
     let now = start + Duration::from_micros(i);
 
     let idx = i as usize;

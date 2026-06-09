@@ -5,6 +5,14 @@ mod state;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use std::time::Instant;
 
+/// A length-prefixed gRPC frame carrying a `HealthCheckResponse { status: SERVING }`.
+///
+/// Layout: `[compression flag = 0][4-byte big-endian length = 2][protobuf]`, where the
+/// protobuf is `0x08 0x01` (field 1, varint `ServingStatus::SERVING = 1`). The prober
+/// ignores this body and reads load from the `load` header, but a well-formed frame keeps
+/// the response a valid gRPC reply.
+const GRPC_SERVING_FRAME: [u8; 7] = [0x00, 0x00, 0x00, 0x00, 0x02, 0x08, 0x01];
+
 /// Called once at module load. No initialization needed beyond Envoy's own setup.
 fn program_init() -> bool {
   true
@@ -97,9 +105,11 @@ impl Drop for ResponderFilter {
 impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
   /// Routes on the `:path` header.
   ///
-  /// - `/probe` (GET): builds and sends a [`ProbePayload`] immediately, records probe metrics, and
-  ///   returns `StopIteration` so Envoy short-circuits the upstream connection. Non-GET probes get
-  ///   a 405.
+  /// - `/grpc.health.v1.Health/Check` (POST): answers the gRPC health-check probe, repurposed to
+  ///   carry load. Emits a canonical gRPC response — initial headers with the `load` metadata
+  ///   (`q=<rif>,l=<latency_us>`), a `HealthCheckResponse{SERVING}` frame, and a `grpc-status: 0`
+  ///   trailer — then records probe metrics and returns `StopIteration` so Envoy short-circuits the
+  ///   upstream connection. Non-POST probes get a gRPC `UNIMPLEMENTED` (status 12).
   /// - All other paths: records arrival (incrementing RIF), snapshots the start time, and returns
   ///   `Continue` to proxy the request upstream.
   fn on_request_headers(
@@ -110,7 +120,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
     let path_buf = envoy_filter.get_request_header_value(":path");
     let is_probe = path_buf
       .as_ref()
-      .map(|b| b.as_slice() == b"/probe")
+      .map(|b| b.as_slice() == b"/grpc.health.v1.Health/Check")
       .unwrap_or(false);
 
     if !is_probe {
@@ -122,34 +132,41 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
 
     self.is_probe = true;
 
+    // gRPC unary calls are always POST. Reject anything else with the gRPC
+    // UNIMPLEMENTED status (12) in a trailers-only response.
     let method_ok = envoy_filter
       .get_request_header_value(":method")
-      .map(|b| b.as_slice() == b"GET")
+      .map(|b| b.as_slice() == b"POST")
       .unwrap_or(false);
     if !method_ok {
-      envoy_filter.send_response(
-        405,
-        &[("content-type", b"application/json")],
-        Some(br#"{"error":"method"}"#),
-        None,
+      envoy_filter.send_response_headers(
+        &[
+          (":status", b"200"),
+          ("content-type", b"application/grpc"),
+          ("grpc-status", b"12"),
+        ],
+        true,
       );
       return abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::StopIteration;
     }
 
     let t0 = Instant::now();
     let payload = state::probe_response();
-    let body =
-      serde_json::to_vec(&payload).unwrap_or_else(|_| b"{\"rif\":0,\"latency_us\":0}".to_vec());
+    let load = payload.to_load_header();
 
-    envoy_filter.send_response(
-      200,
+    // Load travels in the initial headers (the prober reads it there); the body
+    // is a well-formed but otherwise ignored HealthCheckResponse, and the gRPC
+    // status rides the closing trailer.
+    envoy_filter.send_response_headers(
       &[
-        ("content-type", b"application/json"),
-        ("cache-control", b"no-store"),
+        (":status", b"200"),
+        ("content-type", b"application/grpc"),
+        ("load", load.as_bytes()),
       ],
-      Some(&body),
-      None,
+      false,
     );
+    envoy_filter.send_response_data(&GRPC_SERVING_FRAME, false);
+    envoy_filter.send_response_trailers(&[("grpc-status", b"0")]);
 
     let handle_us = t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
     let _ = envoy_filter.record_histogram_value(self.probe_handle_us, handle_us);
@@ -179,7 +196,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
 mod tests {
   use super::*;
   use envoy_proxy_dynamic_modules_rust_sdk::{EnvoyBuffer, MockEnvoyHttpFilter};
-  use prequal_common::ProbePayload;
+  use prequal_common::parse_load_header;
   use std::sync::Mutex;
 
   static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -197,7 +214,7 @@ mod tests {
   }
 
   #[test]
-  fn probe_get_sends_payload() {
+  fn probe_post_sends_grpc_load_response() {
     let _guard = TEST_LOCK.lock().unwrap();
     state::reset_rif_for_tests();
 
@@ -208,22 +225,40 @@ mod tests {
       .expect_get_request_header_value()
       .times(2)
       .returning(|key| match key {
-        ":path" => Some(EnvoyBuffer::new(b"/probe")),
-        ":method" => Some(EnvoyBuffer::new(b"GET")),
+        ":path" => Some(EnvoyBuffer::new(b"/grpc.health.v1.Health/Check")),
+        ":method" => Some(EnvoyBuffer::new(b"POST")),
         _ => None,
       });
     envoy
-      .expect_send_response()
+      .expect_send_response_headers()
       .times(1)
-      .returning(|status, headers, body, _| {
-        assert_eq!(status, 200);
+      .returning(|headers, end_stream| {
+        assert!(!end_stream, "headers should not end the stream");
         assert!(
           headers
             .iter()
-            .any(|(k, v)| *k == "content-type" && v == b"application/json")
+            .any(|(k, v)| *k == "content-type" && v == b"application/grpc")
         );
-        let body = body.expect("probe body");
-        let _payload: ProbePayload = serde_json::from_slice(body).expect("valid probe payload");
+        let load = headers
+          .iter()
+          .find_map(|(k, v)| (*k == "load").then_some(*v))
+          .expect("load header");
+        let load = std::str::from_utf8(load).expect("utf8 load");
+        parse_load_header(load).expect("parseable load header");
+      });
+    envoy
+      .expect_send_response_data()
+      .times(1)
+      .returning(|_, end_stream| assert!(!end_stream));
+    envoy
+      .expect_send_response_trailers()
+      .times(1)
+      .returning(|trailers| {
+        assert!(
+          trailers
+            .iter()
+            .any(|(k, v)| *k == "grpc-status" && v == b"0")
+        );
       });
     envoy
       .expect_record_histogram_value()
@@ -243,7 +278,7 @@ mod tests {
   }
 
   #[test]
-  fn probe_wrong_method_returns_405() {
+  fn probe_wrong_method_returns_unimplemented() {
     let _guard = TEST_LOCK.lock().unwrap();
     state::reset_rif_for_tests();
 
@@ -254,17 +289,23 @@ mod tests {
       .expect_get_request_header_value()
       .times(2)
       .returning(|key| match key {
-        ":path" => Some(EnvoyBuffer::new(b"/probe")),
-        ":method" => Some(EnvoyBuffer::new(b"POST")),
+        ":path" => Some(EnvoyBuffer::new(b"/grpc.health.v1.Health/Check")),
+        ":method" => Some(EnvoyBuffer::new(b"GET")),
         _ => None,
       });
     envoy
-      .expect_send_response()
+      .expect_send_response_headers()
       .times(1)
-      .returning(|status, _headers, body, _| {
-        assert_eq!(status, 405);
-        assert!(body.is_some());
+      .returning(|headers, end_stream| {
+        assert!(end_stream, "error reply is trailers-only");
+        assert!(
+          headers
+            .iter()
+            .any(|(k, v)| *k == "grpc-status" && v == b"12")
+        );
       });
+    envoy.expect_send_response_data().times(0);
+    envoy.expect_send_response_trailers().times(0);
     envoy.expect_record_histogram_value().times(0);
     envoy.expect_increment_counter().times(0);
 
