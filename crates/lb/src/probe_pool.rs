@@ -72,7 +72,7 @@ impl ProbePool {
   /// replica. If at capacity after de-dupe, evicts the oldest by `received_at`
   /// (FIFO).
   /// Prequal eviction mechanism I.
-  pub fn push(&mut self, mut e: ProbeEntry, recorder: &dyn PoolRecorder) {
+  pub fn push(&mut self, mut e: ProbeEntry, recorder: &impl PoolRecorder) {
     if let Some(pos) = self
       .entries
       .iter()
@@ -101,7 +101,7 @@ impl ProbePool {
   /// exists in the pool.
   ///
   /// Prequal eviction mechanism II.
-  fn mark_used(&mut self, pos: usize, recorder: &dyn PoolRecorder) {
+  fn mark_used(&mut self, pos: usize, recorder: &impl PoolRecorder) {
     let entry = &mut self.entries[pos];
     entry.uses_left -= 1;
     entry.rif += 1;
@@ -121,7 +121,7 @@ impl ProbePool {
     &mut self,
     now: Instant,
     rif_threshold: u32,
-    recorder: &dyn PoolRecorder,
+    recorder: &impl PoolRecorder,
   ) -> Option<u32> {
     self.evict_expired(now, recorder);
 
@@ -170,7 +170,7 @@ impl ProbePool {
     floor as u32
   }
 
-  fn evict_per_query(&mut self, rif_threshold: u32, recorder: &dyn PoolRecorder) {
+  fn evict_per_query(&mut self, rif_threshold: u32, recorder: &impl PoolRecorder) {
     let remove_count = self.next_remove_count().min(self.entries.len() as u32);
     for _ in 0 .. remove_count {
       self.next_eviction_rule = match self.next_eviction_rule {
@@ -191,7 +191,7 @@ impl ProbePool {
   /// dropped. Skips the scan when the oldest known probe is still within
   /// `max_age` (tracked via `lower_bound_received_at`).
   /// Prequal eviction mechanism III.
-  fn evict_expired(&mut self, now: Instant, recorder: &dyn PoolRecorder) {
+  fn evict_expired(&mut self, now: Instant, recorder: &impl PoolRecorder) {
     if now.duration_since(self.lower_bound_received_at) < self.max_age {
       return;
     }
@@ -214,7 +214,7 @@ impl ProbePool {
   /// `evict_per_query`. Scans linearly rather than taking `entries[0]` because
   /// async probe arrival can deliver responses out of receipt order, so
   /// insertion order is not a safe proxy for age.
-  fn remove_oldest(&mut self, recorder: &dyn PoolRecorder) {
+  fn remove_oldest(&mut self, recorder: &impl PoolRecorder) {
     if let Some(pos) = self
       .entries
       .iter()
@@ -231,7 +231,7 @@ impl ProbePool {
   /// Drops all entries for `replica_idx`. Called when Envoy removes the host
   /// from the cluster so the selector cannot pick a replica that no longer
   /// exists.
-  pub fn remove_replica(&mut self, replica_idx: u32, recorder: &dyn PoolRecorder) {
+  pub fn remove_replica(&mut self, replica_idx: u32, recorder: &impl PoolRecorder) {
     if let Some(pos) = self
       .entries
       .iter()
@@ -242,7 +242,7 @@ impl ProbePool {
     }
   }
 
-  fn remove_worst_hcl(&mut self, rif_threshold: u32, recorder: &dyn PoolRecorder) {
+  fn remove_worst_hcl(&mut self, rif_threshold: u32, recorder: &impl PoolRecorder) {
     if self.entries.is_empty() {
       return;
     }
@@ -253,7 +253,7 @@ impl ProbePool {
     }
   }
 
-  fn partition_cold_hot(&mut self, rif_threshold: u32, recorder: &dyn PoolRecorder) -> usize {
+  fn partition_cold_hot(&mut self, rif_threshold: u32, recorder: &impl PoolRecorder) -> usize {
     if self.entries.is_empty() {
       return 0;
     }
@@ -285,7 +285,7 @@ impl ProbePool {
   fn select_by_hcl(
     &mut self,
     rif_threshold: u32,
-    recorder: &dyn PoolRecorder,
+    recorder: &impl PoolRecorder,
   ) -> Option<(usize, HclClassification)> {
     if self.entries.is_empty() {
       return None;
@@ -313,7 +313,7 @@ impl ProbePool {
   fn select_by_inverse_hcl(
     &mut self,
     rif_threshold: u32,
-    recorder: &dyn PoolRecorder,
+    recorder: &impl PoolRecorder,
   ) -> Option<(usize, HclClassification)> {
     if self.entries.is_empty() {
       return None;

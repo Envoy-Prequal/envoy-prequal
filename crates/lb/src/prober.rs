@@ -61,7 +61,7 @@ pub fn send_probes(
   healthy_host_count: usize,
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
-  recorder: Arc<dyn ProbeRecorder + Send + Sync>,
+  recorder: Arc<impl ProbeRecorder + Send + Sync + 'static>,
 ) {
   let handle = PROBER_RUNTIME.handle();
 
@@ -111,7 +111,7 @@ async fn send_probes_and_update_pool(
   replicas: Vec<Replica>,
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
-  recorder: Arc<dyn ProbeRecorder + Send + Sync>,
+  recorder: Arc<impl ProbeRecorder + Send + Sync + 'static>,
 ) -> () {
   // Carry `Replica` with the result so a failure can be attributed to its
   // backend (reqwest::Error does not reliably hold the address).
