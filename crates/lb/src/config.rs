@@ -95,7 +95,7 @@ mod tests {
 
   #[test]
   fn missing_file_uses_defaults() {
-    let c = load_from(Path::new("/non-existent/path"));
+    let c = load_from(Path::new("/non/existent/path"));
     assert_eq!(c.effective_q_rif(), DEFAULT_Q_RIF);
     assert_eq!(c.effective_probe_rate(), DEFAULT_PROBE_RATE as f64);
     assert_eq!(c.effective_pool_size(), DEFAULT_POOL_SIZE as usize);
