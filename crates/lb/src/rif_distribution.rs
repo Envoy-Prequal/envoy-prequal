@@ -8,8 +8,8 @@ pub struct RifDistribution {
   samples: Vec<u32>,
   max_size: usize,
   idx: usize,
-  rif_acc: u32,
-  rif_sq_acc: u32,
+  rif_acc: u64,
+  rif_sq_acc: u64,
   icdf_p: f64,
 }
 
@@ -32,8 +32,8 @@ impl RifDistribution {
     } else {
       // Remove samples above new window size
       for i in window_size .. self.samples.len() {
-        self.rif_acc -= self.samples[i];
-        self.rif_sq_acc -= self.samples[i].pow(2);
+        self.rif_acc -= self.samples[i] as u64;
+        self.rif_sq_acc -= (self.samples[i] as u64).pow(2);
       }
       self.samples.truncate(window_size);
 
@@ -52,13 +52,13 @@ impl RifDistribution {
   pub fn add_rif(&mut self, rif: u32) {
     if self.samples.len() < self.max_size {
       self.samples.push(rif);
-      self.rif_acc += rif;
-      self.rif_sq_acc += rif.pow(2);
+      self.rif_acc += rif as u64;
+      self.rif_sq_acc += (rif as u64).pow(2);
       return;
     }
 
-    self.rif_acc += rif - self.samples[self.idx];
-    self.rif_sq_acc += rif.pow(2) - self.samples[self.idx].pow(2);
+    self.rif_acc += rif as u64 - self.samples[self.idx] as u64;
+    self.rif_sq_acc += (rif as u64).pow(2) - (self.samples[self.idx] as u64).pow(2);
     self.samples[self.idx] = rif;
     self.idx = (self.idx + 1) % self.max_size;
   }
