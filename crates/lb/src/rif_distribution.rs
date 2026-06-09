@@ -16,7 +16,7 @@ pub struct RifDistribution {
 impl RifDistribution {
   pub fn new(window_size: usize, q_rif: f32) -> Self {
     Self {
-      samples: vec![0; window_size],
+      samples: vec![0; window_size.max(1)],
       size: 0,
       idx: 0,
       rif_acc: 0,
@@ -28,16 +28,16 @@ impl RifDistribution {
   #[allow(dead_code)]
   pub fn set_window_size(&mut self, window_size: usize) {
     let window_size = window_size.max(1);
-    if window_size == self.size {
+    if window_size == self.samples.len() {
       return;
     }
 
-    if window_size > self.size {
+    if window_size > self.samples.len() {
       // Rotate so newest sample is last element
       self.samples.rotate_left(self.idx);
       self.idx = self.samples.len();
       self.samples.resize(window_size, 0);
-    } else if self.samples.len() > window_size {
+    } else {
       // Rotate so idx is at end of new samples window, truncate will then remove oldest samples
       let rotate = (self.samples.len() + window_size - self.idx) % self.samples.len();
       self.samples.rotate_right(rotate);
@@ -68,7 +68,7 @@ impl RifDistribution {
     self.rif_sq_acc += (rif as u64).pow(2);
     self.rif_sq_acc -= (self.samples[self.idx] as u64).pow(2);
     self.samples[self.idx] = rif;
-    self.idx = (self.idx + 1) % self.size;
+    self.idx = (self.idx + 1) % self.samples.len();
   }
 
   pub fn get_rif_threshold(&self) -> u32 {
