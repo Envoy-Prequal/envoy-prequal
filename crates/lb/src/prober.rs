@@ -1,4 +1,4 @@
-use crate::metrics::{LbStats, PendingMetricsHandle};
+use crate::metrics::{LbStats, Recorder};
 use crate::probe_pool::{ProbeEntry, ProbePool};
 use envoy_proxy_dynamic_modules_rust_sdk::{EnvoyLbConfig, EnvoyLoadBalancer};
 use prequal_common::ProbePayload;
@@ -30,14 +30,6 @@ pub struct ProberState {
   probe_rate_remainder: f64,
 }
 
-/// Arc-wrapped resources passed to `send_probes`, cheap to clone across threads.
-pub struct ProberContext {
-  pub probe_pool: Arc<Mutex<ProbePool>>,
-  pub envoy_lb_config: Arc<dyn EnvoyLbConfig>,
-  pub stats: Arc<LbStats>,
-  pub pending: PendingMetricsHandle,
-}
-
 impl ProberState {
   pub fn new() -> Self {
     ProberState {
@@ -65,7 +57,8 @@ pub fn send_probes(
   prober_state: &mut ProberState,
   probe_rate: f64,
   healthy_host_count: usize,
-  ctx: &ProberContext,
+  probe_pool: Arc<Mutex<ProbePool>>,
+  recorder: Arc<Recorder>,
 ) {
   let handle = PROBER_RUNTIME.handle();
 
@@ -93,14 +86,10 @@ pub fn send_probes(
     .collect::<Vec<Replica>>();
 
   // Count probes actually dispatched (post-filter); best-effort.
-  let _ = ctx
-    .envoy_lb_config
-    .increment_counter(ctx.stats.probe.sent, replica_ips.len() as u64);
+  // let _ = envoy_lb_config.increment_counter(stats.probe.sent, replica_ips.len() as u64);
 
-  let probe_pool = ctx.probe_pool.clone();
-  let pending = ctx.pending.clone();
   handle.spawn(async move {
-    send_probes_and_update_pool(replica_ips, probe_pool, pending).await;
+    send_probes_and_update_pool(replica_ips, probe_pool, recorder).await;
   });
 }
 
@@ -118,7 +107,7 @@ fn pick_replicas_to_probe(probe_amount: usize, healthy_host_count: usize) -> Vec
 async fn send_probes_and_update_pool(
   replicas: Vec<Replica>,
   probe_pool: Arc<Mutex<ProbePool>>,
-  pending: PendingMetricsHandle,
+  recorder: Arc<Recorder>,
 ) -> () {
   // Carry `Replica` with the result so a failure can be attributed to its
   // backend (reqwest::Error does not reliably hold the address).
@@ -136,8 +125,10 @@ async fn send_probes_and_update_pool(
       continue; // task panic — nothing to attribute
     };
     match result {
-      Ok(probe_result) => record_probe_success(replica, probe_result, &probe_pool, &pending),
-      Err(e) => record_probe_failure(replica, e, &pending),
+      Ok(probe_result) => {
+        record_probe_success(replica, probe_result, probe_pool.clone(), recorder.clone())
+      },
+      Err(e) => record_probe_failure(replica, e, recorder.clone()),
     }
   }
 }
@@ -148,8 +139,8 @@ async fn send_probes_and_update_pool(
 fn record_probe_success(
   replica: Replica,
   probe_result: ProbeResult,
-  probe_pool: &Arc<Mutex<ProbePool>>,
-  pending: &PendingMetricsHandle,
+  probe_pool: Arc<Mutex<ProbePool>>,
+  recorder: Arc<Recorder>,
 ) {
   let entry = ProbeEntry::new(
     replica.index as u32,
@@ -160,23 +151,23 @@ fn record_probe_success(
   let evicted = probe_pool
     .lock()
     .unwrap_or_else(PoisonError::into_inner)
-    .push(entry);
+    .push(entry, recorder.as_ref());
 
-  let mut p = pending.lock().unwrap_or_else(PoisonError::into_inner);
-  *p.probes_ok.entry(replica.address).or_insert(0) += 1;
-  p.probe_latency_us.push(probe_result.rtt_us);
+  // let mut p = recorder.lock().unwrap_or_else(PoisonError::into_inner);
+  // *p.probes_ok.entry(replica.address).or_insert(0) += 1;
+  // p.probe_latency_us.push(probe_result.rtt_us);
   // if evicted {
   //   p.evict_oldest_from_push += 1;
   // }
 }
 
 /// Stage failure metrics for a probe that errored or timed out.
-fn record_probe_failure(replica: Replica, e: reqwest::Error, pending: &PendingMetricsHandle) {
-  let mut p = pending.lock().unwrap_or_else(PoisonError::into_inner);
-  if e.is_timeout() {
-    p.probes_timeout += 1;
-  }
-  *p.probes_failed.entry(replica.address).or_insert(0) += 1;
+fn record_probe_failure(replica: Replica, e: reqwest::Error, recorder: Arc<Recorder>) {
+  // let mut p = recorder.lock().unwrap_or_else(PoisonError::into_inner);
+  // if e.is_timeout() {
+  //   p.probes_timeout += 1;
+  // }
+  // *p.probes_failed.entry(replica.address).or_insert(0) += 1;
 }
 
 async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {

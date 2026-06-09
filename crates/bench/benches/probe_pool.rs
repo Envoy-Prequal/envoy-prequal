@@ -57,13 +57,13 @@ fn exercise_probe_pool(iterations: u64, inputs: &ProbeInputs) {
     let latency_a = inputs.latency_a[idx];
     let latency_b = inputs.latency_b[idx];
 
-    pool.push(ProbeEntry::new(replica_a, rif_a, latency_a, now));
-    pool.push(ProbeEntry::new(
-      replica_b,
-      rif_b,
-      latency_b,
-      now + Duration::from_nanos(1),
-    ));
+    // pool.push(ProbeEntry::new(replica_a, rif_a, latency_a, now));
+    // pool.push(ProbeEntry::new(
+    //   replica_b,
+    //   rif_b,
+    //   latency_b,
+    //   now + Duration::from_nanos(1),
+    // ));
 
     // let picked = pool.select_replica(now, some thing here);
     // black_box(picked);
