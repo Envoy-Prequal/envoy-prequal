@@ -1,4 +1,5 @@
 use statrs::distribution::{ContinuousCDF, Normal};
+use tokio::net::windows;
 
 fn icdf_standard_normal(p: f64) -> f64 {
   Normal::new(0.0, 1.0).unwrap().inverse_cdf(p)
@@ -27,17 +28,22 @@ impl RifDistribution {
 
   #[allow(dead_code)]
   pub fn set_window_size(&mut self, window_size: usize) {
+    let window_size = window_size.max(1);
     if window_size == self.max_size {
       return;
     }
 
-    // Rotate so idx is set back to 0
-    self.samples.rotate_left(self.idx);
-    self.idx = 0;
-
     if window_size > self.max_size {
-      self.samples.reserve_exact(window_size);
+      // Rotate so idx is set back to 0
+      self.samples.rotate_left(self.idx);
+      self.idx = self.samples.len();
+      self.samples.reserve_exact(window_size - self.samples.len());
     } else {
+      // Rotate so idx is at end of new samples window, truncate will then remove oldest samples
+      let rotate = (self.samples.len() + window_size - self.idx) % self.samples.len();
+      self.samples.rotate_right(rotate);
+      self.idx = 0;
+
       // Remove samples above new window size
       for i in window_size .. self.samples.len() {
         self.rif_acc -= self.samples[i] as u64;
@@ -77,6 +83,6 @@ impl RifDistribution {
     let n = (self.samples.len() as f64).max(1.0);
     let mean = self.rif_acc as f64 / n;
     let variance = (self.rif_sq_acc as f64 / n) - mean.powi(2);
-    (mean + self.icdf_p * variance.sqrt()) as u32
+    (mean + self.icdf_p * variance.max(0.0).sqrt()) as u32 // Max to prevent NaN when variance is -epsilon
   }
 }
