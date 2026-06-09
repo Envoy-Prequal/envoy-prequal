@@ -224,12 +224,12 @@ services:
     profiles: ["realistic"]
     environment:
       <<: *svc-env
-      HASH_CALCULATIONS: "${FAST_HASH:-90000}"
-      HASH_CALCULATIONS_SD: "${FAST_HASH_SD:-18000}"
-      RANDOM_ARRAY_ACCESSES: "${FAST_RAM:-90}"
-      RANDOM_ARRAY_ACCESSES_SD: "${FAST_RAM_SD:-18}"
-      IO_OPERATIONS: "${FAST_IO:-9}"
-      IO_OPERATIONS_SD: "${FAST_IO_SD:-3}"
+      HASH_CALCULATIONS: "${FAST_HASH:-100000}"
+      HASH_CALCULATIONS_SD: "${FAST_HASH_SD:-10000}"
+      RANDOM_ARRAY_ACCESSES: "${FAST_RAM:-100}"
+      RANDOM_ARRAY_ACCESSES_SD: "${FAST_RAM_SD:-10}"
+      IO_OPERATIONS: "${FAST_IO:-10}"
+      IO_OPERATIONS_SD: "${FAST_IO_SD:-1}"
     deploy:
       <<: *cpu-limit
       replicas: 5
@@ -239,12 +239,12 @@ services:
     profiles: ["realistic"]
     environment:
       <<: *svc-env
-      HASH_CALCULATIONS: "${MEDIUM_HASH:-600000}"
-      HASH_CALCULATIONS_SD: "${MEDIUM_HASH_SD:-120000}"
-      RANDOM_ARRAY_ACCESSES: "${MEDIUM_RAM:-3000}"
-      RANDOM_ARRAY_ACCESSES_SD: "${MEDIUM_RAM_SD:-600}"
-      IO_OPERATIONS: "${MEDIUM_IO:-300}"
-      IO_OPERATIONS_SD: "${MEDIUM_IO_SD:-60}"
+      HASH_CALCULATIONS: "${FAST_HASH:-120000}"
+      HASH_CALCULATIONS_SD: "${FAST_HASH_SD:-10000}"
+      RANDOM_ARRAY_ACCESSES: "${FAST_RAM:-120}"
+      RANDOM_ARRAY_ACCESSES_SD: "${FAST_RAM_SD:-10}"
+      IO_OPERATIONS: "${FAST_IO:-12}"
+      IO_OPERATIONS_SD: "${FAST_IO_SD:-1}"
     deploy:
       <<: *cpu-limit
       replicas: 3
@@ -254,12 +254,12 @@ services:
     profiles: ["realistic"]
     environment:
       <<: *svc-env
-      HASH_CALCULATIONS: "${SLOW_HASH:-3000000}"
-      HASH_CALCULATIONS_SD: "${SLOW_HASH_SD:-600000}"
-      RANDOM_ARRAY_ACCESSES: "${SLOW_RAM:-600}"
-      RANDOM_ARRAY_ACCESSES_SD: "${SLOW_RAM_SD:-120}"
-      IO_OPERATIONS: "${SLOW_IO:-60}"
-      IO_OPERATIONS_SD: "${SLOW_IO_SD:-12}"
+      HASH_CALCULATIONS: "${FAST_HASH:-144000}"
+      HASH_CALCULATIONS_SD: "${FAST_HASH_SD:-10000}"
+      RANDOM_ARRAY_ACCESSES: "${FAST_RAM:-144}"
+      RANDOM_ARRAY_ACCESSES_SD: "${FAST_RAM_SD:-10}"
+      IO_OPERATIONS: "${FAST_IO:-14}"
+      IO_OPERATIONS_SD: "${FAST_IO_SD:-1}"
     deploy:
       <<: *cpu-limit
       replicas: 2
