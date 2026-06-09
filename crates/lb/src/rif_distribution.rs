@@ -75,6 +75,10 @@ impl RifDistribution {
     let n = self.size.max(1) as f64;
     let mean = self.rif_acc as f64 / n;
     let variance = (self.rif_sq_acc as f64 / n) - mean.powi(2);
-    (mean + self.icdf_p * variance.max(0.0).sqrt()) as u32 // Max to prevent NaN when variance is -epsilon
+    if variance <= 0.0 {
+      mean as u32
+    } else {
+      (mean + self.icdf_p * variance.sqrt()) as u32
+    }
   }
 }
