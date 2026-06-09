@@ -65,8 +65,10 @@ impl RifDistribution {
       return;
     }
 
-    self.rif_acc += rif as u64 - self.samples[self.idx] as u64;
-    self.rif_sq_acc += (rif as u64).pow(2) - (self.samples[self.idx] as u64).pow(2);
+    self.rif_acc += rif as u64;
+    self.rif_acc -= self.samples[self.idx] as u64;
+    self.rif_sq_acc += (rif as u64).pow(2);
+    self.rif_sq_acc -= (self.samples[self.idx] as u64).pow(2);
     self.samples[self.idx] = rif;
     self.idx = (self.idx + 1) % self.max_size;
   }
