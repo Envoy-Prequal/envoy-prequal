@@ -27,6 +27,14 @@ impl RifDistribution {
 
   #[allow(dead_code)]
   pub fn set_window_size(&mut self, window_size: usize) {
+    if window_size == self.max_size {
+      return;
+    }
+
+    // Rotate so idx is set back to 0
+    self.samples.rotate_left(self.idx);
+    self.idx = 0;
+
     if window_size > self.max_size {
       self.samples.reserve_exact(window_size);
     } else {
@@ -49,7 +57,7 @@ impl RifDistribution {
     self.icdf_p = icdf_standard_normal(q_rif as f64);
   }
 
-  pub fn add_rif(&mut self, rif: u32) {
+  pub fn push(&mut self, rif: u32) {
     if self.samples.len() < self.max_size {
       self.samples.push(rif);
       self.rif_acc += rif as u64;

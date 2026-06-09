@@ -125,7 +125,7 @@ async fn send_probes_and_update_pool(
         pool.push(entry);
       }
       if let Ok(mut distribution) = rif_distribution.lock() {
-        distribution.add_rif(probe_result.rif as u32);
+        distribution.push(probe_result.rif as u32);
       }
     }
   }
