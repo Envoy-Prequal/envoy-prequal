@@ -1,4 +1,5 @@
 use crate::probe_pool::{HclClassification};
+use crate::prober;
 use envoy_proxy_dynamic_modules_rust_sdk::{
   EnvoyCounterId,
   EnvoyCounterVecId,
@@ -29,7 +30,7 @@ pub struct ProbeStats {
   pub timeout: EnvoyCounterId,
   pub ok: EnvoyCounterVecId,
   pub failed: EnvoyCounterVecId,
-  pub latency_us: EnvoyHistogramId,
+  pub rtt_us: EnvoyHistogramId,
 }
 
 /// Stats tracking each `choose_host` decision.
@@ -100,7 +101,7 @@ impl LbStats {
         timeout: counter("probes_timeout")?,
         ok: counter_vec("probes_ok")?,
         failed: counter_vec("probes_failed")?,
-        latency_us: histogram("probe_latency_us")?,
+        rtt_us: histogram("probe_rtt_us")?,
       },
       select: SelectStats {
         selected: counter_vec("select_selected")?,
@@ -138,6 +139,12 @@ pub trait PoolRecorder {
   fn record_used_eviction(&self);
   fn record_replica_removal_eviction(&self);
   fn record_partition(&self, pool_size: usize, boundary_index: usize, rif_threshold: u32);
+}
+
+pub trait ProbeRecorder: PoolRecorder {
+  fn record_probe_sent(&self, count: u32);
+  fn record_probe_ok(&self, replica: &prober::Replica, rtt_us: u64);
+  fn record_probe_timeout(&self, replica: &prober::Replica);
 }
 
 /// Per-`PrequalLoadBalancer` stat emitter. Owns the shared stat handles and the
@@ -195,6 +202,22 @@ impl PoolRecorder for Recorder {
   }
 }
 
+impl ProbeRecorder for Recorder {
+  fn record_probe_sent(&self, count: u32) {
+    self.inc(self.stats.probe.sent, count as u64);
+  }
+
+  fn record_probe_ok(&self, replica: &prober::Replica, rtt_us: u64) {
+    self.inc_vec(self.stats.probe.ok, &replica.address, 1);
+    self.hist(self.stats.probe.rtt_us, rtt_us);
+  }
+
+  fn record_probe_timeout(&self, replica: &prober::Replica) {
+    self.inc_vec(self.stats.probe.failed, &replica.address, 1);
+    self.inc(self.stats.probe.timeout, 1);
+  }
+}
+
 impl Recorder {
   pub fn new(
     envoy_config: Arc<dyn EnvoyLbConfig>,
@@ -225,67 +248,6 @@ impl Recorder {
 
   fn hist(&self, hist: EnvoyHistogramId, v: u64) {
     let _ = self.envoy_config.record_histogram_value(hist, v);
-  }
-
-  /// Emits one per-replica counter-vec map, pushing first-seen labels to
-  /// `newly_seen` for later zero-seeding. Free fn so it can borrow `seen`
-  /// while the caller holds the `pending` lock.
-  fn drain_labeled(
-    cfg: &dyn EnvoyLbConfig,
-    counter: EnvoyCounterVecId,
-    map: &mut HashMap<String, u64>,
-    seen: &mut HashSet<String>,
-    newly_seen: &mut Vec<String>,
-  ) {
-    for (replica, count) in map.drain() {
-      let _ = cfg.increment_counter_vec(counter, &[&replica], count);
-      if seen.insert(replica.clone()) {
-        newly_seen.push(replica);
-      }
-    }
-  }
-
-  /// Emits metrics staged by the prober threads on the Envoy worker thread
-  /// (see `PendingMetrics` for why they can't be emitted directly).
-  pub fn drain_pending(&mut self) {
-    // // A prober panic poisons the lock permanently; skipping would kill metrics
-    // // The staged data is just counters with no invariant, so recover the guard
-    // // and keep draining.
-    // let mut p = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-    // let mut newly_seen: Vec<String> = Vec::new();
-    // Self::drain_labeled(
-    //   &*self.envoy_config,
-    //   self.stats.probe.ok,
-    //   &mut p.probes_ok,
-    //   &mut self.seen_replicas,
-    //   &mut newly_seen,
-    // );
-    // Self::drain_labeled(
-    //   &*self.envoy_config,
-    //   self.stats.probe.failed,
-    //   &mut p.probes_failed,
-    //   &mut self.seen_replicas,
-    //   &mut newly_seen,
-    // );
-    // if p.probes_timeout > 0 {
-    //   self.inc(self.stats.probe.timeout, p.probes_timeout);
-    //   p.probes_timeout = 0;
-    // }
-    // if p.evict_oldest_from_push > 0 {
-    //   self.inc(self.stats.evict.oldest, p.evict_oldest_from_push);
-    //   p.evict_oldest_from_push = 0;
-    // }
-    // for v in p.probe_latency_us.drain(..) {
-    //   self.hist(self.stats.probe.latency_us, v);
-    // }
-    // drop(p);
-
-    // // Zero-seed new labels: Prometheus only exposes a label after its first
-    // // increment, so a failure-free replica would render as `no data`.
-    // for replica in newly_seen {
-    //   self.inc_vec(self.stats.probe.ok, &replica, 0);
-    //   self.inc_vec(self.stats.probe.failed, &replica, 0);
-    // }
   }
 
   /// Records a uniform-random fallback selection.
