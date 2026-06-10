@@ -43,6 +43,7 @@ impl EvictionRule {
 }
 
 // Pool of probe responses used by the replica selector.
+
 pub struct ProbePool {
   entries: Vec<ProbeEntry>,
   max_size: usize,
@@ -171,7 +172,7 @@ impl ProbePool {
 
   fn evict_per_query(&mut self, rif_threshold: u32) {
     let k = self.next_remove_count();
-    for _ in 0 .. std::cmp::min(k, self.entries.len() as u32) {
+    for _ in 0..std::cmp::min(k, self.entries.len() as u32) {
       let current_rule = self.next_eviction_rule.clone(); // Tmp for borrow checker
       self.next_eviction_rule = current_rule.apply_and_next(self, rif_threshold);
     }
@@ -277,7 +278,7 @@ impl ProbePool {
         .map(|(i, _)| i)
     } else {
       // "otherwise, the cold probe with the lowest latency is chosen.
-      self.entries[.. boundary_index]
+      self.entries[..boundary_index]
         .iter()
         .enumerate()
         .min_by_key(|(_, a)| a.latency_us)
@@ -293,15 +294,14 @@ impl ProbePool {
 
     if boundary_index < self.entries.len() {
       // If there are hot probes, we want to evict the worst hot probe (highest RIF)
-      self.entries[boundary_index ..]
+      self.entries[boundary_index..]
         .iter()
         .enumerate()
         .max_by_key(|(_, a)| a.rif)
         .map(|(i, _)| i + boundary_index)
     } else {
       // If no hot probes, we evict the worst cold probe (highest latency)
-      self
-        .entries
+      self.entries[..boundary_index]
         .iter()
         .enumerate()
         .max_by_key(|(_, a)| a.latency_us)
@@ -508,11 +508,11 @@ mod tests {
     let boundary = p.partition_cold_hot(60);
     assert_eq!(boundary, 3);
 
-    let cold_replicas: Vec<u32> = p.entries[.. boundary]
+    let cold_replicas: Vec<u32> = p.entries[..boundary]
       .iter()
       .map(|e| e.replica_idx)
       .collect();
-    let hot_replicas: Vec<u32> = p.entries[boundary ..]
+    let hot_replicas: Vec<u32> = p.entries[boundary..]
       .iter()
       .map(|e| e.replica_idx)
       .collect();
@@ -574,11 +574,11 @@ mod tests {
     let boundary = p.partition_cold_hot(60);
     p.remove_oldest();
 
-    let cold_replicas: Vec<u32> = p.entries[.. boundary]
+    let cold_replicas: Vec<u32> = p.entries[..boundary]
       .iter()
       .map(|e| e.replica_idx)
       .collect();
-    let hot_replicas: Vec<u32> = p.entries[boundary ..]
+    let hot_replicas: Vec<u32> = p.entries[boundary..]
       .iter()
       .map(|e| e.replica_idx)
       .collect();

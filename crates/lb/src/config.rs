@@ -31,8 +31,8 @@ impl PrequalLbConfig {
   pub fn effective_q_rif(&self) -> f32 {
     self.q_rif.unwrap_or(DEFAULT_Q_RIF)
   }
-  pub fn effective_probe_rate(&self) -> f64 {
-    self.probe_rate.unwrap_or(DEFAULT_PROBE_RATE) as f64
+  pub fn effective_probe_rate(&self) -> f32 {
+    self.probe_rate.unwrap_or(DEFAULT_PROBE_RATE)
   }
   pub fn effective_pool_size(&self) -> usize {
     self.pool_size.unwrap_or(DEFAULT_POOL_SIZE) as usize
@@ -97,7 +97,7 @@ mod tests {
   fn missing_file_uses_defaults() {
     let c = load_from(Path::new("/non/existent/path"));
     assert_eq!(c.effective_q_rif(), DEFAULT_Q_RIF);
-    assert_eq!(c.effective_probe_rate(), DEFAULT_PROBE_RATE as f64);
+    assert_eq!(c.effective_probe_rate(), DEFAULT_PROBE_RATE);
     assert_eq!(c.effective_pool_size(), DEFAULT_POOL_SIZE as usize);
     assert_eq!(c.effective_max_age_ms(), DEFAULT_MAX_AGE_MS as u64);
     assert_eq!(c.effective_b_reuse(), DEFAULT_B_REUSE);

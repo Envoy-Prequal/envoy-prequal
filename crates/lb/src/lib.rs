@@ -7,9 +7,7 @@ mod prober;
 mod rif_distribution;
 
 use crate::config::PrequalLbConfig as LbConfig;
-use crate::probe_pool::ProbePool;
-use crate::prober::ProberState;
-use crate::rif_distribution::RifDistribution;
+use crate::prober::Prober;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use rand::RngExt;
 use std::sync::{Arc, Mutex};
@@ -55,18 +53,17 @@ impl LoadBalancerConfig for PrequalLbConfig {
   fn new_load_balancer(&self, _envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
     Box::new(PrequalLoadBalancer {
       probe_pool: self.probe_pool.clone(),
-      rif_distribution: self.rif_distribution.clone(),
-      prober_state: ProberState::new(),
-      probe_rate: self.lb_config.effective_probe_rate(),
+      prober: Prober::new(
+        self.lb_config.effective_probe_rate(),
+        self.probe_pool.clone(),
+      ),
     })
   }
 }
 
 struct PrequalLoadBalancer {
-  probe_pool: Arc<Mutex<ProbePool>>,
-  rif_distribution: Arc<Mutex<RifDistribution>>,
-  prober_state: ProberState,
-  probe_rate: f64,
+  probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
+  prober: Prober,
 }
 
 impl LoadBalancer for PrequalLoadBalancer {
@@ -76,14 +73,7 @@ impl LoadBalancer for PrequalLoadBalancer {
       return None;
     }
 
-    prober::send_probes(
-      envoy_lb,
-      &mut self.prober_state,
-      self.probe_rate,
-      healthy_host_count,
-      self.probe_pool.clone(),
-      self.rif_distribution.clone(),
-    );
+    self.prober.send_probes(envoy_lb, healthy_host_count);
 
     // Lock acquired only temporarily, it gets unlocked immediately after this statement
     let rif_threshold = self.rif_distribution.lock().unwrap().get_rif_threshold();
@@ -91,10 +81,10 @@ impl LoadBalancer for PrequalLoadBalancer {
 
     let selected_index = if pool.len() >= 2 {
       pool
-        .select_replica(Instant::now(), rif_threshold)
-        .unwrap_or_else(|| rand::rng().random_range(0 .. healthy_host_count) as u32)
+        .select_replica(Instant::now())
+        .unwrap_or_else(|| rand::rng().random_range(0..healthy_host_count) as u32)
     } else {
-      rand::rng().random_range(0 .. healthy_host_count) as u32
+      rand::rng().random_range(0..healthy_host_count) as u32
     };
 
     Some(HostSelection::at_default_priority(selected_index))
