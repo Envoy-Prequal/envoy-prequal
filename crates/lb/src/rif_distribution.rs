@@ -161,4 +161,40 @@ mod tests {
     distribution.push(1);
     assert_eq!(distribution.get_rif_threshold(), 1);
   }
+
+  // AI-assisted coverage
+  #[test]
+  fn window_size_zero_becomes_one_test() {
+    // new(0, _) should behave like window size 1
+    let mut distribution = RifDistribution::new(0, 0.5);
+    distribution.push(10);
+    distribution.push(20);
+    // only the most recent value should be kept
+    assert_eq!(distribution.get_rif_threshold(), 20);
+  }
+
+  #[test]
+  fn partial_fill_uses_size_not_capacity_test() {
+    // create a larger window but only push a few values
+    let mut distribution = RifDistribution::new(4, 0.5);
+    distribution.push(10);
+    distribution.push(20);
+    // mean should be computed over two samples (10 and 20) -> 15
+    assert_eq!(distribution.get_rif_threshold(), 15);
+  }
+
+  #[test]
+  fn grow_window_then_push_keeps_new_values_test() {
+    // push into a small window, grow it, then push more values into the new slots
+    let mut d = RifDistribution::new(3, 0.5);
+    d.push(10);
+    d.push(20);
+    d.push(30);
+    // grow to 5 -> internal buffer will have two zero slots appended
+    d.set_window_size(5);
+    d.push(40);
+    d.push(50);
+    // final samples in use should be 10,20,30,40,50 -> mean = 30
+    assert_eq!(d.get_rif_threshold(), 30);
+  }
 }
