@@ -128,9 +128,13 @@ def build(tag, push):
     nerdctl = ("sudo", "-n", "nerdctl", "--address", sock, "--namespace", "k8s.io")
     for target, image in (("ingress", "prequal-envoy"), ("backend", "prequal-backend")):
         ref = f"{repo}{image}:{tag}"
-        sh(*nerdctl, "build", "--target", target, "-t", ref, str(ROOT))
+        # A cold Rust build is minutes, not seconds (sh's 120s default is a fail-fast
+        # guard for stalled kubectl/API calls, not for builds). Give build/push their
+        # own generous timeouts so a legitimate cold build can't trip the default and
+        # 500 the bench server while buildkit is still finishing the image.
+        sh(*nerdctl, "build", "--target", target, "-t", ref, str(ROOT), timeout=1800)
         if push:
-            sh(*nerdctl, "push", "--insecure-registry", ref)
+            sh(*nerdctl, "push", "--insecure-registry", ref, timeout=600)
 
 
 def apply_configmap(name, key, path):
