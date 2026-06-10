@@ -3,7 +3,10 @@
 # Envoy admin port in the namespace (ingress + responders), and the antagonist's per-pod
 # load gauge on the server box. Serves the query API as a NodePort — Grafana runs on the
 # benchmarking server and uses http://<node>:30090 (over Tailscale) as its datasource;
-# import monitoring/grafana/dashboards/replica-cpu.json there. Storage is ephemeral.
+# import monitoring/grafana/dashboards/replica-cpu.json there. Storage persists on the client node.
+# Replace benchuser in hostPath with the client-node account and adjust the home
+# path if needed. Create the data directory on the node before applying this file.
+# Set runAsUser to its owner's UID and runAsGroup and fsGroup to its GID.
 # Setup: kubectl apply -f deploy/monitoring.yaml
 apiVersion: v1
 kind: ServiceAccount
@@ -67,15 +70,18 @@ spec:
     metadata: { labels: { app: prometheus } }
     spec:
       serviceAccountName: prometheus
+      # Persistent TSDB on the client node's disk (durable across pod restarts),
+      # owned by the node user so no root chown is needed.
+      securityContext: { runAsUser: 1002, runAsGroup: 1002, fsGroup: 1002 }
       nodeSelector: { prequal/role: client }
       volumes:
         - { name: config, configMap: { name: prometheus } }
-        - { name: data, emptyDir: {} }
+        - { name: data, hostPath: { path: /home/benchuser/prometheus-data, type: DirectoryOrCreate } }
       containers:
         - name: prometheus
           image: prom/prometheus:v3.4.0
           imagePullPolicy: IfNotPresent
-          args: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
+          args: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=1y", "--storage.tsdb.retention.size=200GB"]
           ports: [{ containerPort: 9090 }]
           resources:
             requests: { cpu: 200m, memory: 512Mi }
