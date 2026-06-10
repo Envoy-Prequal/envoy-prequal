@@ -456,6 +456,26 @@ mod tests {
   }
 
   #[test]
+  fn basic_hcl_hot_only_hot_test() {
+    let mut p = pool(4, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(entry(0, 100, 20, t));
+    p.push(entry(1, 50, 20, t));
+    let selected = p.select_by_hcl(0).unwrap();
+    assert_eq!(1, p.entries[selected].replica_idx);
+  }
+
+  #[test]
+  fn basic_hcl_hot_inverse_test() {
+    let mut p = pool(4, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(entry(0, 100, 20, t));
+    p.push(entry(1, 50, 20, t));
+    let selected = p.select_by_inverse_hcl(40).unwrap();
+    assert_eq!(0, p.entries[selected].replica_idx);
+  }
+
+  #[test]
   fn basic_hcl_cold_test() {
     let mut p = pool(4, 1.0, 0.0);
     let t = Instant::now();
@@ -463,5 +483,106 @@ mod tests {
     p.push(entry(1, 50, 20, t));
     let selected = p.select_by_hcl(100).unwrap();
     assert_eq!(0, p.entries[selected].replica_idx);
+  }
+
+  #[test]
+  fn basic_hcl_cold_test_inverse() {
+    let mut p = pool(4, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(entry(0, 100, 5, t));
+    p.push(entry(1, 50, 20, t));
+    let selected = p.select_by_inverse_hcl(100).unwrap();
+    assert_eq!(1, p.entries[selected].replica_idx);
+  }
+
+  #[test]
+  fn accurate_q_rif_hot_cold_test() {
+    let mut p = pool(10, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(entry(0, 10, 20, t));
+    p.push(entry(1, 30, 20, t));
+    p.push(entry(2, 50, 19, t));
+    p.push(entry(3, 70, 1, t));
+    p.push(entry(4, 90, 1, t));
+
+    let boundary = p.partition_cold_hot(60);
+    assert_eq!(boundary, 3);
+
+    let cold_replicas: Vec<u32> = p.entries[.. boundary]
+      .iter()
+      .map(|e| e.replica_idx)
+      .collect();
+    let hot_replicas: Vec<u32> = p.entries[boundary ..]
+      .iter()
+      .map(|e| e.replica_idx)
+      .collect();
+    assert_eq!(cold_replicas, vec![0, 1, 2]);
+    assert_eq!(hot_replicas, vec![3, 4]);
+  }
+
+  #[test]
+  fn empty_pool_hcl_test() {
+    let mut p = pool(4, 1.0, 0.0);
+    assert_eq!(p.partition_cold_hot(60), 0);
+    assert!(p.select_by_hcl(60).is_none());
+    assert!(p.select_by_inverse_hcl(60).is_none());
+  }
+
+  #[test]
+  fn replica_remove_test() {
+    let mut p = pool(4, 1.0, 0.0); // max_age = 100ms
+    let t = Instant::now();
+    p.push(entry(0, 100, 20, t));
+    p.push(entry(1, 50, 20, t));
+    let selected = p.select_by_hcl(40).unwrap();
+    assert_eq!(1, p.entries[selected].replica_idx);
+    p.remove_replica(1);
+    let selected = p.select_by_hcl(40).unwrap();
+    assert_eq!(0, p.entries[selected].replica_idx);
+
+    p.remove_replica(99); // remove non-existent
+  }
+  #[test]
+  fn empty_pool_remove_test() {
+    let mut p = pool(4, 1.0, 0.0); // max_age = 100ms
+    p.remove_worst_hcl(60); // Does not throw/panic
+  }
+
+  #[test]
+  fn remove_oldest_empty_test() {
+    let mut p = pool(4, 1.0, 0.0);
+    p.remove_oldest();
+  }
+
+  #[test]
+  fn hot_entry_never_picked_if_cold_available_test() {
+    let mut p = pool(4, 100.0, 0.0);
+    let t = Instant::now();
+    p.push(entry(1, 0, 1000, t));
+    p.push(entry(2, 100, 10, t));
+
+    assert_eq!(p.select_replica(t, 50), Some(1));
+  }
+
+  #[test]
+  fn remove_oldest_test() {
+    let mut p = pool(10, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(entry(0, 10, 20, t));
+    p.push(entry(1, 90, 1, t));
+
+    let boundary = p.partition_cold_hot(60);
+    p.remove_oldest();
+
+    let cold_replicas: Vec<u32> = p.entries[.. boundary]
+      .iter()
+      .map(|e| e.replica_idx)
+      .collect();
+    let hot_replicas: Vec<u32> = p.entries[boundary ..]
+      .iter()
+      .map(|e| e.replica_idx)
+      .collect();
+    assert_eq!(cold_replicas, vec![1]);
+    assert!(hot_replicas.is_empty());
   }
 }
