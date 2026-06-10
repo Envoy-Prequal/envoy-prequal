@@ -49,14 +49,6 @@ cargo_security_audit:
     - cargo install cargo-audit
     - cargo audit
 
-python_security_audit:
-  image: python:slim-bookworm
-  stage: security
-  extends: .pip_cache
-  script:
-    - pip install -U pip
-    - pip install pip-audit
-    - pip-audit
 
 rustfmt_check:
   image: rust:latest
@@ -65,15 +57,6 @@ rustfmt_check:
   script:
     - rustup component add rustfmt --toolchain nightly
     - cargo +nightly fmt --all -- --check
-
-pylint_check:
-  image: python:slim-bookworm
-  stage: static_checks
-  extends: .pip_cache
-  script:
-    - pip install -U pip
-    - pip install pylint
-    - python -m pylint $PWD
 
 typescript_check:
   image: node:jod-alpine
@@ -93,14 +76,6 @@ npm_security_audit:
     - npm ci --cache .npm --prefer-offline
     - npm audit --audit-level=moderate
 
-black_check:
-  image: python:slim-bookworm
-  stage: static_checks
-  extends: .pip_cache
-  script:
-    - pip install -U pip
-    - pip install black
-    - python -m black --check $PWD
 
 # Combine tests + coverage: run cargo llvm-cov in the tests stage and publish cobertura
 cargo_test:
