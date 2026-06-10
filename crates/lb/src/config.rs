@@ -49,6 +49,14 @@ impl PrequalLbConfig {
   pub fn effective_r_remove(&self) -> f32 {
     self.r_remove.unwrap_or(DEFAULT_R_REMOVE)
   }
+  pub fn validate(&self) -> Result<(), String> {
+    if let Some(q) = self.q_rif
+      && !(0.0 ..= 1.0).contains(&q)
+    {
+      return Err(format!("q_rif {} out of range (expected 0.0..=1.0)", q));
+    }
+    Ok(())
+  }
 }
 
 pub fn load() -> PrequalLbConfig {
@@ -70,7 +78,19 @@ fn load_from(path: &Path) -> PrequalLbConfig {
     },
   };
   match serde_json::from_slice(&bytes) {
-    Ok(cfg) => cfg,
+    Ok(cfg) => {
+      let cfg: PrequalLbConfig = cfg;
+      if let Err(e) = cfg.validate() {
+        eprintln!(
+          "prequal-lb: invalid config in {}: {}; using defaults",
+          path.display(),
+          e
+        );
+        PrequalLbConfig::default()
+      } else {
+        cfg
+      }
+    },
     Err(e) => {
       eprintln!(
         "prequal-lb: failed to parse {} ({e}); using defaults",
