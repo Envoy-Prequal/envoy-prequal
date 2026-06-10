@@ -1,4 +1,5 @@
 use crate::probe_pool::{ProbeEntry, ProbePool};
+use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
 use prequal_common::ProbePayload;
 use rand::rngs::ThreadRng;
@@ -57,6 +58,7 @@ pub fn send_probes(
   probe_rate: f64,
   healthy_host_count: usize,
   probe_pool: Arc<Mutex<ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
 ) {
   let handle = PROBER_RUNTIME.handle();
 
@@ -84,7 +86,7 @@ pub fn send_probes(
     .collect::<Vec<Replica>>();
 
   handle.spawn(async move {
-    send_probes_and_update_pool(replica_ips, probe_pool).await;
+    send_probes_and_update_pool(replica_ips, probe_pool, rif_distribution).await;
   });
 }
 
@@ -102,6 +104,7 @@ fn pick_replicas_to_probe(probe_amount: usize, healthy_host_count: usize) -> Vec
 async fn send_probes_and_update_pool(
   replicas: Vec<Replica>,
   probe_pool: Arc<Mutex<ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
 ) -> () {
   let mut probes = JoinSet::<Result<ProbeResult, reqwest::Error>>::new();
 
@@ -120,6 +123,9 @@ async fn send_probes_and_update_pool(
 
       if let Ok(mut pool) = probe_pool.lock() {
         pool.push(entry);
+      }
+      if let Ok(mut distribution) = rif_distribution.lock() {
+        distribution.push(probe_result.rif as u32);
       }
     }
   }
