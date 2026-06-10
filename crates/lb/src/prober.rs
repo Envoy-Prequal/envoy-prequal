@@ -52,7 +52,7 @@ struct ProbeResult {
   replica: Replica,
 }
 
-/// Uses a seperate thread to send probes to replicas
+/// Uses a separate thread to send probes to replicas
 pub fn send_probes(
   envoy_lb: &dyn EnvoyLoadBalancer,
   prober_state: &mut ProberState,
