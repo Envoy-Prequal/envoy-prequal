@@ -1,5 +1,6 @@
 stages:
   - static_checks
+  - security
   - tests
   - bench
 
@@ -40,6 +41,23 @@ clippy_check:
     - rustup component add clippy
     - cargo clippy --all-targets --all-features
 
+cargo_security_audit:
+  image: rust:latest
+  stage: security
+  extends: .rust_cache
+  script:
+    - cargo install cargo-audit
+    - cargo audit
+
+python_security_audit:
+  image: python:slim-bookworm
+  stage: security
+  extends: .pip_cache
+  script:
+    - pip install -U pip
+    - pip install pip-audit
+    - pip-audit
+
 rustfmt_check:
   image: rust:latest
   stage: static_checks
@@ -47,6 +65,15 @@ rustfmt_check:
   script:
     - rustup component add rustfmt --toolchain nightly
     - cargo +nightly fmt --all -- --check
+
+pylint_check:
+  image: python:slim-bookworm
+  stage: static_checks
+  extends: .pip_cache
+  script:
+    - pip install -U pip
+    - pip install pylint
+    - python -m pylint $PWD
 
 typescript_check:
   image: node:jod-alpine
@@ -59,27 +86,46 @@ typescript_check:
 
 npm_security_audit:
   image: node:jod-alpine
-  stage: static_checks
+  stage: security
   extends: .npm_cache
   script:
     - cd service
     - npm ci --cache .npm --prefer-offline
     - npm audit --audit-level=moderate
 
+black_check:
+  image: python:slim-bookworm
+  stage: static_checks
+  extends: .pip_cache
+  script:
+    - pip install -U pip
+    - pip install black
+    - python -m black --check $PWD
+
+# Combine tests + coverage: run cargo llvm-cov in the tests stage and publish cobertura
 cargo_test:
   image: rust:latest
   stage: tests
   extends: .rust_cache
   script:
-    - apt-get update
-    - apt-get -y install clang
-    - cargo test --workspace
+    - python3 .gitlab/cargo_test.py
+  coverage: '/Code Coverage: (\d+\.\d+)%/'
+  artifacts:
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+    paths:
+      - coverage.xml
+    expire_in: 30 days
 
-# Asks the internal bench server to benchmark this commit. That server is the only
-# benchmarking dependency — this repo ships no harness code. BENCH_TOKEN (and optional
-# BENCH_URL / BENCH_P50_TARGET) are CI/CD variables (Settings > CI/CD > Variables); the
-# token is masked + protected and never committed. Benchmarks are indicators, not
-# correctness gates, so failures are allowed but reported.
+inclusive_language_check:
+  image: homebrew/brew:master
+  stage: static_checks
+  script:
+    - brew install get-woke/tap/woke
+    - woke .
+
 run_bench:
   image: python:slim-bookworm
   stage: bench

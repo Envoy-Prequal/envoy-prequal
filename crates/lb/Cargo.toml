@@ -5,7 +5,7 @@ edition.workspace = true
 
 [lib]
 name = "prequal"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
 [dependencies]
@@ -15,4 +15,5 @@ rand.workspace = true
 reqwest.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+statrs.workspace = true
 prequal-common = { path = "../common" }
