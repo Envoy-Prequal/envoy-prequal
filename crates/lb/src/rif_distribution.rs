@@ -82,3 +82,83 @@ impl RifDistribution {
     }
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use crate::rif_distribution::RifDistribution;
+
+  // Hand-written full branch+region coverage
+  #[test]
+  fn basic_mean_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(25);
+    distribution.push(50);
+    distribution.push(75);
+    assert_eq!(distribution.get_rif_threshold(), 50);
+  }
+
+  #[test]
+  fn set_window_size_to_size_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(25);
+    distribution.push(50);
+    distribution.push(75);
+    distribution.set_window_size(3);
+    assert_eq!(distribution.get_rif_threshold(), 50);
+  }
+
+  #[test]
+  fn set_window_size_shrink_window_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(25);
+    distribution.push(50);
+    distribution.push(75);
+    distribution.set_window_size(1);
+    assert_eq!(distribution.get_rif_threshold(), 75);
+  }
+
+  #[test]
+  fn set_window_size_grow_window_size_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(25);
+    distribution.push(50);
+    distribution.push(75);
+    distribution.set_window_size(400);
+    assert_eq!(distribution.get_rif_threshold(), 50);
+  }
+
+  #[test]
+  fn no_variance_is_mean_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(999);
+    assert_eq!(distribution.get_rif_threshold(), 999);
+  }
+
+  #[test]
+  fn q_rif_is_zero_test() {
+    let mut distribution = RifDistribution::new(3, 0.0);
+    distribution.push(999);
+    distribution.push(1000);
+    assert_eq!(distribution.get_rif_threshold(), 0);
+  }
+
+  #[test]
+  fn set_q_rif_test() {
+    let mut distribution = RifDistribution::new(3, 0.0);
+    distribution.push(999);
+    distribution.push(1000);
+    assert_eq!(distribution.get_rif_threshold(), 0);
+    distribution.set_q_rif(0.5);
+    assert_eq!(distribution.get_rif_threshold(), 999);
+  }
+
+  #[test]
+  fn full_window_test() {
+    let mut distribution = RifDistribution::new(2, 0.5);
+    distribution.push(999);
+    distribution.push(1000);
+    distribution.push(1);
+    distribution.push(1);
+    assert_eq!(distribution.get_rif_threshold(), 1);
+  }
+}
