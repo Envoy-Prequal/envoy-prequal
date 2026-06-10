@@ -151,7 +151,6 @@ mod tests {
       Duration::from_secs(60),
       0.5,
       0.5,
-      0.5,
     )));
     let prober = Prober::new(1.0, probe_pool.clone());
     assert_eq!(prober.probe_rate_remainder, 0.0);

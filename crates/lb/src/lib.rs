@@ -7,7 +7,9 @@ mod prober;
 mod rif_distribution;
 
 use crate::config::PrequalLbConfig as LbConfig;
+use crate::probe_pool::ProbePool;
 use crate::prober::Prober;
+use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use rand::RngExt;
 use std::sync::{Arc, Mutex};
@@ -53,6 +55,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
   fn new_load_balancer(&self, _envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
     Box::new(PrequalLoadBalancer {
       probe_pool: self.probe_pool.clone(),
+      rif_distribution: self.rif_distribution.clone(),
       prober: Prober::new(
         self.lb_config.effective_probe_rate(),
         self.probe_pool.clone(),
@@ -63,6 +66,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
 
 struct PrequalLoadBalancer {
   probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
   prober: Prober,
 }
 
@@ -81,7 +85,7 @@ impl LoadBalancer for PrequalLoadBalancer {
 
     let selected_index = if pool.len() >= 2 {
       pool
-        .select_replica(Instant::now())
+        .select_replica(Instant::now(), rif_threshold)
         .unwrap_or_else(|| rand::rng().random_range(0..healthy_host_count) as u32)
     } else {
       rand::rng().random_range(0..healthy_host_count) as u32
