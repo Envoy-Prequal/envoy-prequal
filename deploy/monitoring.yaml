@@ -84,8 +84,8 @@ spec:
           args: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=1y", "--storage.tsdb.retention.size=200GB"]
           ports: [{ containerPort: 9090 }]
           resources:
-            requests: { cpu: 200m, memory: 512Mi }
-            limits: { cpu: "1", memory: 1Gi }
+            requests: { cpu: 500m, memory: 2Gi }
+            limits: { cpu: "2", memory: 6Gi }
           volumeMounts:
             - { name: config, mountPath: /etc/prometheus }
             - { name: data, mountPath: /prometheus }
