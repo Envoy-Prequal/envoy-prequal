@@ -44,7 +44,7 @@ fn new_lb_config(
       lb_config.effective_q_rif(),
     ))),
     lb_config,
-    stats,
+    lb_stats: stats,
   }))
 }
 
@@ -55,35 +55,37 @@ struct PrequalLbConfig {
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   lb_config: LbConfig,
-  stats: Arc<LbStats>,
+  lb_stats: Arc<LbStats>,
 }
 
 impl LoadBalancerConfig for PrequalLbConfig {
   fn new_load_balancer(&self, _envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
     Box::new(PrequalLoadBalancer {
+      envoy_lb_config: self.envoy_lb_config.clone(),
       probe_pool: self.probe_pool.clone(),
       rif_distribution: self.rif_distribution.clone(),
       prober_state: ProberState::new(),
       probe_rate: self.lb_config.effective_probe_rate(),
-      recorder: Arc::new(Recorder::new(
-        self.envoy_lb_config.clone(),
-        self.stats.clone(),
-      )),
+      recorder: Arc::new(Mutex::new(Recorder::new())),
+      stats: self.lb_stats.clone(),
     })
   }
 }
 
 struct PrequalLoadBalancer {
+  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober_state: ProberState,
   probe_rate: f64,
-  recorder: Arc<Recorder>,
+  recorder: Arc<Mutex<Recorder>>,
+  stats: Arc<LbStats>,
 }
 
-fn backup_selection(healthy_host_count: usize, recorder: &Recorder) -> u32 {
-  recorder.record_random_fallback();
-  rand::rng().random_range(0 .. healthy_host_count) as u32
+fn backup_selection(healthy_host_count: usize, recorder: &mut Recorder) -> u32 {
+  let selected = rand::rng().random_range(0 .. healthy_host_count) as u32;
+  recorder.record_random_fallback(selected);
+  selected
 }
 
 impl LoadBalancer for PrequalLoadBalancer {
@@ -113,6 +115,7 @@ impl LoadBalancer for PrequalLoadBalancer {
     // A prober panic under lock poisons the pool permanently; unwrapping would
     // panic choose_host on every request and kill the LB. The pool has no broken
     // invariant on panic, so recover the guard and keep serving.
+    let mut rec = self.recorder.lock().unwrap_or_else(PoisonError::into_inner);
     let mut pool = self
       .probe_pool
       .lock()
@@ -121,16 +124,15 @@ impl LoadBalancer for PrequalLoadBalancer {
     // Below 2 probes, HCL has nothing to compare; fall back to uniform random.
     let selected_index = if pool.len() >= 2 {
       pool
-        .select_replica(Instant::now(), rif_threshold, self.recorder.as_ref())
-        .unwrap_or_else(|| backup_selection(healthy_host_count, &self.recorder))
+        .select_replica(Instant::now(), rif_threshold, &mut *rec)
+        .unwrap_or_else(|| backup_selection(healthy_host_count, &mut *rec))
     } else {
-      backup_selection(healthy_host_count, &self.recorder)
+      backup_selection(healthy_host_count, &mut *rec)
     };
     drop(pool);
 
-    self
-      .recorder
-      .record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
+    rec.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
+    rec.commit_recorded(self.envoy_lb_config.as_ref(), envoy_lb, self.stats.as_ref());
 
     Some(HostSelection::at_default_priority(selected_index))
   }

@@ -72,7 +72,7 @@ impl ProbePool {
   /// replica. If at capacity after de-dupe, evicts the oldest by `received_at`
   /// (FIFO).
   /// Prequal eviction mechanism I.
-  pub fn push(&mut self, mut e: ProbeEntry, recorder: &impl PoolRecorder) {
+  pub fn push(&mut self, mut e: ProbeEntry, recorder: &mut impl PoolRecorder) {
     if let Some(pos) = self
       .entries
       .iter()
@@ -101,7 +101,7 @@ impl ProbePool {
   /// exists in the pool.
   ///
   /// Prequal eviction mechanism II.
-  fn mark_used(&mut self, pos: usize, recorder: &impl PoolRecorder) {
+  fn mark_used(&mut self, pos: usize, recorder: &mut impl PoolRecorder) {
     let entry = &mut self.entries[pos];
     entry.uses_left -= 1;
     entry.rif += 1;
@@ -121,7 +121,7 @@ impl ProbePool {
     &mut self,
     now: Instant,
     rif_threshold: u32,
-    recorder: &impl PoolRecorder,
+    recorder: &mut impl PoolRecorder,
   ) -> Option<u32> {
     self.evict_expired(now, recorder);
 
@@ -170,7 +170,7 @@ impl ProbePool {
     floor as u32
   }
 
-  fn evict_per_query(&mut self, rif_threshold: u32, recorder: &impl PoolRecorder) {
+  fn evict_per_query(&mut self, rif_threshold: u32, recorder: &mut impl PoolRecorder) {
     let remove_count = self.next_remove_count().min(self.entries.len() as u32);
     for _ in 0 .. remove_count {
       self.next_eviction_rule = match self.next_eviction_rule {
@@ -191,7 +191,7 @@ impl ProbePool {
   /// dropped. Skips the scan when the oldest known probe is still within
   /// `max_age` (tracked via `lower_bound_received_at`).
   /// Prequal eviction mechanism III.
-  fn evict_expired(&mut self, now: Instant, recorder: &impl PoolRecorder) {
+  fn evict_expired(&mut self, now: Instant, recorder: &mut impl PoolRecorder) {
     if now.duration_since(self.lower_bound_received_at) < self.max_age {
       return;
     }
@@ -214,7 +214,7 @@ impl ProbePool {
   /// `evict_per_query`. Scans linearly rather than taking `entries[0]` because
   /// async probe arrival can deliver responses out of receipt order, so
   /// insertion order is not a safe proxy for age.
-  fn remove_oldest(&mut self, recorder: &impl PoolRecorder) {
+  fn remove_oldest(&mut self, recorder: &mut impl PoolRecorder) {
     if let Some(pos) = self
       .entries
       .iter()
@@ -231,7 +231,7 @@ impl ProbePool {
   /// Drops all entries for `replica_idx`. Called when Envoy removes the host
   /// from the cluster so the selector cannot pick a replica that no longer
   /// exists.
-  pub fn remove_replica(&mut self, replica_idx: u32, recorder: &impl PoolRecorder) {
+  pub fn remove_replica(&mut self, replica_idx: u32, recorder: &mut impl PoolRecorder) {
     if let Some(pos) = self
       .entries
       .iter()
@@ -242,7 +242,7 @@ impl ProbePool {
     }
   }
 
-  fn remove_worst_hcl(&mut self, rif_threshold: u32, recorder: &impl PoolRecorder) {
+  fn remove_worst_hcl(&mut self, rif_threshold: u32, recorder: &mut impl PoolRecorder) {
     if self.entries.is_empty() {
       return;
     }
@@ -253,7 +253,7 @@ impl ProbePool {
     }
   }
 
-  fn partition_cold_hot(&mut self, rif_threshold: u32, recorder: &impl PoolRecorder) -> usize {
+  fn partition_cold_hot(&mut self, rif_threshold: u32, recorder: &mut impl PoolRecorder) -> usize {
     if self.entries.is_empty() {
       return 0;
     }
@@ -285,7 +285,7 @@ impl ProbePool {
   fn select_by_hcl(
     &mut self,
     rif_threshold: u32,
-    recorder: &impl PoolRecorder,
+    recorder: &mut impl PoolRecorder,
   ) -> Option<(usize, HclClassification)> {
     if self.entries.is_empty() {
       return None;
@@ -313,7 +313,7 @@ impl ProbePool {
   fn select_by_inverse_hcl(
     &mut self,
     rif_threshold: u32,
-    recorder: &impl PoolRecorder,
+    recorder: &mut impl PoolRecorder,
   ) -> Option<(usize, HclClassification)> {
     if self.entries.is_empty() {
       return None;
@@ -342,71 +342,70 @@ impl ProbePool {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use std::cell::RefCell;
 
   struct MockPoolRecorder {
-    hcl_selection: RefCell<Option<(u32, HclClassification)>>,
-    oldest_eviction_count: RefCell<u64>,
-    oldest_eviction_age: RefCell<Option<u64>>,
-    worst_eviction_count: RefCell<u64>,
-    worst_eviction_classification: RefCell<Option<HclClassification>>,
-    expired_eviction_count: RefCell<u64>,
-    used_eviction_count: RefCell<u64>,
-    replica_removal_eviction_count: RefCell<u64>,
-    pool_size: RefCell<Option<usize>>,
-    boundary_index: RefCell<Option<usize>>,
-    boundary_rif: RefCell<Option<u32>>,
+    hcl_selection: Option<(u32, HclClassification)>,
+    oldest_eviction_count: u64,
+    oldest_eviction_age: Option<u64>,
+    worst_eviction_count: u64,
+    worst_eviction_classification: Option<HclClassification>,
+    expired_eviction_count: u64,
+    used_eviction_count: u64,
+    replica_removal_eviction_count: u64,
+    pool_size: Option<usize>,
+    boundary_index: Option<usize>,
+    boundary_rif: Option<u32>,
   }
 
   impl MockPoolRecorder {
     fn new() -> Self {
       Self {
-        hcl_selection: RefCell::new(None),
-        oldest_eviction_count: RefCell::new(0),
-        oldest_eviction_age: RefCell::new(None),
-        worst_eviction_count: RefCell::new(0),
-        worst_eviction_classification: RefCell::new(None),
-        expired_eviction_count: RefCell::new(0),
-        used_eviction_count: RefCell::new(0),
-        replica_removal_eviction_count: RefCell::new(0),
-        pool_size: RefCell::new(None),
-        boundary_index: RefCell::new(None),
-        boundary_rif: RefCell::new(None),
+        hcl_selection: None,
+        oldest_eviction_count: 0,
+        oldest_eviction_age: None,
+        worst_eviction_count: 0,
+        worst_eviction_classification: None,
+        expired_eviction_count: 0,
+        used_eviction_count: 0,
+        replica_removal_eviction_count: 0,
+        pool_size: None,
+        boundary_index: None,
+        boundary_rif: None,
       }
     }
   }
 
   impl PoolRecorder for MockPoolRecorder {
-    fn record_hcl_selection(&self, selected: u32, hcl_classification: HclClassification) {
-      *self.hcl_selection.borrow_mut() = Some((selected, hcl_classification));
+    fn record_hcl_selection(&mut self, selected: u32, hcl_classification: HclClassification) {
+      self.hcl_selection = Some((selected, hcl_classification));
     }
 
-    fn record_oldest_eviction(&self, oldest_age: u64) {
-      *self.oldest_eviction_count.borrow_mut() += 1;
-      *self.oldest_eviction_age.borrow_mut() = Some(oldest_age);
+    fn record_oldest_eviction(&mut self, oldest_age: u64) {
+      self.oldest_eviction_count += 1;
+      self.oldest_eviction_age = Some(oldest_age);
     }
 
-    fn record_worst_eviction(&self, hcl_classification: HclClassification) {
-      *self.worst_eviction_count.borrow_mut() += 1;
-      *self.worst_eviction_classification.borrow_mut() = Some(hcl_classification);
+    fn record_worst_eviction(&mut self, hcl_classification: HclClassification) {
+      self.worst_eviction_count += 1;
+      self.worst_eviction_classification = Some(hcl_classification);
     }
 
-    fn record_expired_eviction(&self, count: u64) {
-      *self.expired_eviction_count.borrow_mut() += count;
+    fn record_expired_eviction(&mut self, count: u64) {
+      self.expired_eviction_count += count;
     }
 
-    fn record_used_eviction(&self) {
-      *self.used_eviction_count.borrow_mut() += 1;
+    fn record_used_eviction(&mut self) {
+      self.used_eviction_count += 1;
     }
 
-    fn record_replica_removal_eviction(&self) {
-      *self.replica_removal_eviction_count.borrow_mut() += 1;
+    fn record_replica_removal_eviction(&mut self) {
+      self.replica_removal_eviction_count += 1;
     }
 
-    fn record_partition(&self, pool_size: usize, boundary_index: usize, rif_threshold: u32) {
-      *self.pool_size.borrow_mut() = Some(pool_size);
-      *self.boundary_index.borrow_mut() = Some(boundary_index);
-      *self.boundary_rif.borrow_mut() = Some(rif_threshold);
+    fn record_partition(&mut self, pool_size: usize, boundary_index: usize, rif_threshold: u32) {
+      self.pool_size = Some(pool_size);
+      self.boundary_index = Some(boundary_index);
+      self.boundary_rif = Some(rif_threshold);
     }
   }
 
@@ -416,33 +415,33 @@ mod tests {
 
   #[test]
   fn select_replica_chooses_correct_entry() {
-    let rec = MockPoolRecorder::new();
+    let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 100.0, 0.0);
     let t = Instant::now();
-    p.push(ProbeEntry::new(1, 100, 20, t), &rec); // hot
-    p.push(ProbeEntry::new(2, 50, 20, t), &rec); // cold
+    p.push(ProbeEntry::new(1, 100, 20, t), &mut rec); // hot
+    p.push(ProbeEntry::new(2, 50, 20, t), &mut rec); // cold
 
     // selects cold by lowest latency (tied here, but it's the only cold)
-    assert_eq!(p.select_replica(t, 75, &rec), Some(2));
+    assert_eq!(p.select_replica(t, 75, &mut rec), Some(2));
   }
 
   #[test]
   fn select_replica_empty_pool_returns_none() {
-    let rec = MockPoolRecorder::new();
+    let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 100.0, 0.0);
     let t = Instant::now();
-    assert_eq!(p.select_replica(t, 75, &rec), None);
+    assert_eq!(p.select_replica(t, 75, &mut rec), None);
   }
 
   #[test]
   fn push_dedupes_by_replica_freshest_wins() {
-    let rec = MockPoolRecorder::new();
+    let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 1.0, 0.0);
     let t = Instant::now();
-    p.push(ProbeEntry::new(1, 5, 10, t), &rec);
+    p.push(ProbeEntry::new(1, 5, 10, t), &mut rec);
     p.push(
       ProbeEntry::new(1, 9, 99, t + Duration::from_millis(1)),
-      &rec,
+      &mut rec,
     );
     assert_eq!(p.len(), 1);
     assert_eq!(p.iter().next().unwrap().rif, 9);
@@ -450,34 +449,34 @@ mod tests {
 
   #[test]
   fn push_rejects_stale_probe_for_same_replica() {
-    let rec = MockPoolRecorder::new();
+    let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 1.0, 0.0);
     let t = Instant::now();
     p.push(
       ProbeEntry::new(1, 9, 99, t + Duration::from_millis(10)),
-      &rec,
+      &mut rec,
     ); // fresh first
-    p.push(ProbeEntry::new(1, 5, 10, t), &rec); // stale arriving late
+    p.push(ProbeEntry::new(1, 5, 10, t), &mut rec); // stale arriving late
     assert_eq!(p.len(), 1);
     assert_eq!(p.iter().next().unwrap().rif, 9); // fresh probe still wins
   }
 
   #[test]
   fn fifo_evicts_oldest_by_received_at_not_insertion_order() {
-    let rec = MockPoolRecorder::new();
+    let mut rec = MockPoolRecorder::new();
     let mut p = pool(2, 1.0, 0.0);
     let t = Instant::now();
     p.push(
       ProbeEntry::new(1, 0, 0, t + Duration::from_millis(20)),
-      &rec,
+      &mut rec,
     );
     p.push(
       ProbeEntry::new(2, 0, 0, t + Duration::from_millis(10)),
-      &rec,
+      &mut rec,
     ); // older despite later push
     p.push(
       ProbeEntry::new(3, 0, 0, t + Duration::from_millis(30)),
-      &rec,
+      &mut rec,
     ); // triggers FIFO
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r.len(), 2);
@@ -486,117 +485,117 @@ mod tests {
 
   #[test]
   fn b_reuse_below_one_clamps_to_one() {
-    let rec = MockPoolRecorder::new();
+    let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 0.3, 0.0); // would panic without clamp
-    p.push(ProbeEntry::new(1, 0, 0, Instant::now()), &rec);
-    p.mark_used(0, &rec);
+    p.push(ProbeEntry::new(1, 0, 0, Instant::now()), &mut rec);
+    p.mark_used(0, &mut rec);
     assert!(p.is_empty()); // budget = 1, evicts on first use
   }
 
   #[test]
   fn mark_used_bumps_rif_and_evicts_at_budget() {
-    let rec = MockPoolRecorder::new();
+    let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 2.0, 0.0);
-    p.push(ProbeEntry::new(1, 5, 10, Instant::now()), &rec);
+    p.push(ProbeEntry::new(1, 5, 10, Instant::now()), &mut rec);
 
-    p.mark_used(0, &rec);
+    p.mark_used(0, &mut rec);
     assert_eq!(p.len(), 1);
     assert_eq!(p.iter().next().unwrap().rif, 6);
 
-    p.mark_used(0, &rec);
+    p.mark_used(0, &mut rec);
     assert!(p.is_empty());
   }
 
   #[test]
   fn evict_per_query_alternates_oldest_then_worst() {
-    let rec = MockPoolRecorder::new();
+    let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 100.0, 1.0);
     let t = Instant::now();
-    p.push(ProbeEntry::new(1, 1, 1, t), &rec); // oldest
+    p.push(ProbeEntry::new(1, 1, 1, t), &mut rec); // oldest
     p.push(
       ProbeEntry::new(2, 100, 1, t + Duration::from_millis(1)),
-      &rec,
+      &mut rec,
     ); // hot
     p.push(
       ProbeEntry::new(3, 1, 50, t + Duration::from_millis(2)),
-      &rec,
+      &mut rec,
     );
 
-    p.evict_per_query(75, &rec);
+    p.evict_per_query(75, &mut rec);
     assert!(p.iter().all(|e| e.replica_idx != 1)); // oldest gone
 
-    p.evict_per_query(75, &rec);
+    p.evict_per_query(75, &mut rec);
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r, vec![3]); // hot replica 2 gone
   }
 
   #[test]
   fn remove_worst_falls_back_to_cold_max_latency() {
-    let rec = MockPoolRecorder::new();
+    let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 100.0, 1.0);
     let t = Instant::now();
-    p.push(ProbeEntry::new(1, 0, 1, t), &rec);
+    p.push(ProbeEntry::new(1, 0, 1, t), &mut rec);
     p.push(
       ProbeEntry::new(2, 0, 50, t + Duration::from_millis(1)),
-      &rec,
+      &mut rec,
     );
     p.push(
       ProbeEntry::new(3, 0, 200, t + Duration::from_millis(2)),
-      &rec,
+      &mut rec,
     ); // max latency
 
-    p.evict_per_query(0, &rec); // oldest = 1
-    p.evict_per_query(0, &rec); // cold worst = 3
+    p.evict_per_query(0, &mut rec); // oldest = 1
+    p.evict_per_query(0, &mut rec); // cold worst = 3
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r, vec![2]);
   }
 
   #[test]
   fn evict_expired_drops_aged_probes() {
-    let rec = MockPoolRecorder::new();
+    let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 1.0, 0.0); // max_age = 100ms
     let t = Instant::now();
-    p.push(ProbeEntry::new(1, 0, 0, t), &rec); // 200ms old at on_query
+    p.push(ProbeEntry::new(1, 0, 0, t), &mut rec); // 200ms old at on_query
     p.push(
       ProbeEntry::new(2, 0, 0, t + Duration::from_millis(150)),
-      &rec,
+      &mut rec,
     ); // 50ms old
-    p.evict_expired(t + Duration::from_millis(200), &rec);
+    p.evict_expired(t + Duration::from_millis(200), &mut rec);
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r, vec![2]);
   }
 
   #[test]
   fn on_query_with_picked_bumps_rif_and_can_evict() {
-    let rec = MockPoolRecorder::new();
+    let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 2.0, 0.0);
     let t = Instant::now();
-    p.push(ProbeEntry::new(1, 5, 10, t), &rec);
-    p.select_replica(t + Duration::from_millis(1), 5, &rec);
+    p.push(ProbeEntry::new(1, 5, 10, t), &mut rec);
+    p.select_replica(t + Duration::from_millis(1), 5, &mut rec);
     assert_eq!(p.iter().next().unwrap().rif, 6); // self-send compensation
-    p.select_replica(t + Duration::from_millis(2), 5, &rec);
+    p.select_replica(t + Duration::from_millis(2), 5, &mut rec);
     assert!(p.is_empty()); // budget=2 reached
   }
 
   #[test]
   fn basic_hcl_hot_test() {
-    let rec = MockPoolRecorder::new();
+    let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 1.0, 0.0); // max_age = 100ms
     let t = Instant::now();
-    p.push(ProbeEntry::new(0, 100, 20, t), &rec);
-    p.push(ProbeEntry::new(1, 50, 20, t), &rec);
-    let selected = p.select_by_hcl(75, &rec).unwrap();
+    p.push(ProbeEntry::new(0, 100, 20, t), &mut rec);
+    p.push(ProbeEntry::new(1, 50, 20, t), &mut rec);
+    let selected = p.select_by_hcl(75, &mut rec).unwrap();
     assert_eq!(1, p.entries[selected.0].replica_idx);
   }
 
   #[test]
   fn basic_hcl_cold_test() {
-    let rec = MockPoolRecorder::new();
+    let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 1.0, 0.0);
     let t = Instant::now();
-    p.push(ProbeEntry::new(0, 100, 5, t), &rec);
-    p.push(ProbeEntry::new(1, 50, 20, t), &rec);
-    let selected = p.select_by_hcl(100, &rec).unwrap();
+    p.push(ProbeEntry::new(0, 100, 5, t), &mut rec);
+    p.push(ProbeEntry::new(1, 50, 20, t), &mut rec);
+    let selected = p.select_by_hcl(100, &mut rec).unwrap();
     assert_eq!(0, p.entries[selected.0].replica_idx);
   }
 }

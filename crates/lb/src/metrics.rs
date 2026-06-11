@@ -1,28 +1,13 @@
 use crate::probe_pool::HclClassification;
-use crate::prober;
 use envoy_proxy_dynamic_modules_rust_sdk::{
   EnvoyCounterId,
   EnvoyCounterVecId,
   EnvoyGaugeId,
   EnvoyHistogramId,
   EnvoyLbConfig,
+  EnvoyLoadBalancer,
 };
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
-
-/// Metric updates staged by the prober's tokio threads, drained and emitted by
-/// the next `choose_host` on the Envoy worker. Envoy's stat backends are
-/// worker-only: `*_vec` ops use an unlocked `std::vector` and histograms need
-/// worker thread-local storage. Only push-time FIFO eviction crosses threads
-/// here (`evict_oldest_from_push`); other evictions flow via `EvictReport`.
-#[derive(Default)]
-pub struct PendingMetrics {
-  pub probes_ok: HashMap<String, u64>,
-  pub probes_failed: HashMap<String, u64>,
-  pub probes_timeout: u64,
-  pub probe_latency_us: Vec<u64>,
-  pub evict_oldest_from_push: u64,
-}
+use std::sync::Arc;
 
 /// Stats tracking the probe round-trip lifecycle.
 pub struct ProbeStats {
@@ -132,131 +117,271 @@ impl LbStats {
 }
 
 pub trait PoolRecorder {
-  fn record_hcl_selection(&self, selected: u32, hcl_classification: HclClassification);
-  fn record_oldest_eviction(&self, oldest_age: u64);
-  fn record_worst_eviction(&self, hcl_classification: HclClassification);
-  fn record_expired_eviction(&self, count: u64);
-  fn record_used_eviction(&self);
-  fn record_replica_removal_eviction(&self);
-  fn record_partition(&self, pool_size: usize, boundary_index: usize, rif_threshold: u32);
+  fn record_hcl_selection(&mut self, selected: u32, hcl_classification: HclClassification);
+  fn record_oldest_eviction(&mut self, oldest_age: u64);
+  fn record_worst_eviction(&mut self, hcl_classification: HclClassification);
+  fn record_expired_eviction(&mut self, count: u64);
+  fn record_used_eviction(&mut self);
+  fn record_replica_removal_eviction(&mut self);
+  fn record_partition(&mut self, pool_size: usize, boundary_index: usize, rif_threshold: u32);
 }
 
 pub trait ProbeRecorder: PoolRecorder {
-  fn record_probe_sent(&self, count: u32);
-  fn record_probe_ok(&self, replica: &prober::Replica, rtt_us: u64);
-  fn record_probe_timeout(&self, replica: &prober::Replica);
+  fn record_probe_sent(&mut self, count: u32);
+  fn record_probe_ok(&mut self, replica: u32, rtt_us: u64);
+  fn record_probe_timeout(&mut self, replica: u32);
 }
 
-/// Per-`PrequalLoadBalancer` stat emitter. Owns the shared stat handles and the
-/// pending-metrics queue, plus the worker-local `seen_replicas` set driving
-/// label zero-seeding. Keeps all Envoy stat plumbing out of the LB itself.
+// Best-effort stat wrappers: errors dropped so metrics never fail selection.
+fn inc(envoy_lb_config: &dyn EnvoyLbConfig, counter: EnvoyCounterId, n: u64) {
+  // Todo we need to handle errors
+  let result = envoy_lb_config.increment_counter(counter, n);
+}
+
+fn inc_vec(envoy_lb_config: &dyn EnvoyLbConfig, counter: EnvoyCounterVecId, label: &str, n: u64) {
+  let _ = envoy_lb_config.increment_counter_vec(counter, &[label], n);
+}
+
+fn gauge(envoy_lb_config: &dyn EnvoyLbConfig, gauge: EnvoyGaugeId, v: u64) {
+  let _ = envoy_lb_config.set_gauge(gauge, v);
+}
+
+fn hist(envoy_lb_config: &dyn EnvoyLbConfig, hist: EnvoyHistogramId, v: u64) {
+  let _ = envoy_lb_config.record_histogram_value(hist, v);
+}
+
 pub struct Recorder {
-  envoy_config: Arc<dyn EnvoyLbConfig>,
-  stats: Arc<LbStats>,
-  seen_replicas: HashSet<String>,
+  pub sent: u64,
+  pub timeout: u64,
+  pub ok: Vec<u64>,     // Indexed by replica idx
+  pub failed: Vec<u64>, // Indexed by replica idx
+  pub rtt_us: Vec<u64>, // Queue of recent rtt's
+
+  // Select stats
+  pub selected: Vec<u64>, // Indexed by replica idx
+  pub hcl: u64,
+  pub hcl_hot: u64,
+  pub hcl_cold: u64,
+  pub random_fallback: u64,
+  pub choose_host_latency_us: Vec<u64>, // Queue of recent latencies
+
+  // Evict stats
+  pub oldest: u64,
+  pub oldest_age: u64,
+  pub worst: u64,
+  pub worst_hot: u64,
+  pub worst_cold: u64,
+  pub expired: u64,
+  pub used: u64,
+  pub replica_removal: u64,
+
+  // Pool stats
+  pub size: u64,
+  pub hot_size: u64,
+  pub cold_size: u64,
+  pub rif_threshold: u64,
 }
 
 impl PoolRecorder for Recorder {
-  fn record_hcl_selection(&self, selected: u32, hcl_classification: HclClassification) {
-    self.inc(self.stats.select.hcl, 1);
+  fn record_hcl_selection(&mut self, selected: u32, hcl_classification: HclClassification) {
+    self.hcl += 1;
     match hcl_classification {
-      HclClassification::Hot => self.inc(self.stats.select.hcl_hot, 1),
-      HclClassification::Cold => self.inc(self.stats.select.hcl_cold, 1),
+      HclClassification::Hot => self.hcl_hot += 1,
+      HclClassification::Cold => self.hcl_cold += 1,
     }
-    self.inc_vec(self.stats.select.selected, &selected.to_string(), 1);
+
+    if selected as usize >= self.selected.len() {
+      self.selected.resize(selected as usize + 1, 0);
+    }
+    self.selected[selected as usize] += 1;
   }
 
-  fn record_oldest_eviction(&self, oldest_age: u64) {
-    self.inc(self.stats.evict.oldest, 1);
-    self.gauge(self.stats.evict.oldest_age, oldest_age);
+  fn record_oldest_eviction(&mut self, oldest_age: u64) {
+    self.oldest += 1;
+    self.oldest_age = oldest_age;
   }
 
-  fn record_worst_eviction(&self, hcl_classification: HclClassification) {
-    self.inc(self.stats.evict.worst, 1);
+  fn record_worst_eviction(&mut self, hcl_classification: HclClassification) {
+    self.worst += 1;
     match hcl_classification {
-      HclClassification::Hot => self.inc(self.stats.evict.worst_hot, 1),
-      HclClassification::Cold => self.inc(self.stats.evict.worst_cold, 1),
+      HclClassification::Hot => self.worst_hot += 1,
+      HclClassification::Cold => self.worst_cold += 1,
     }
   }
 
-  fn record_expired_eviction(&self, count: u64) {
-    self.inc(self.stats.evict.expired, count);
+  fn record_expired_eviction(&mut self, count: u64) {
+    self.expired += count;
   }
 
-  fn record_used_eviction(&self) {
-    self.inc(self.stats.evict.used, 1);
+  fn record_used_eviction(&mut self) {
+    self.used += 1;
   }
 
-  fn record_replica_removal_eviction(&self) {
-    self.inc(self.stats.evict.replica_removal, 1);
+  fn record_replica_removal_eviction(&mut self) {
+    self.replica_removal += 1;
   }
 
-  fn record_partition(&self, pool_size: usize, boundary_index: usize, rif_threshold: u32) {
-    self.gauge(self.stats.pool.size, pool_size as u64);
-    self.gauge(
-      self.stats.pool.hot_size,
-      (pool_size - boundary_index) as u64,
-    );
-    self.gauge(self.stats.pool.cold_size, boundary_index as u64);
-    self.gauge(self.stats.pool.rif_threshold, rif_threshold as u64);
+  fn record_partition(&mut self, pool_size: usize, boundary_index: usize, rif_threshold: u32) {
+    self.size = pool_size as u64;
+    self.hot_size = (pool_size - boundary_index) as u64;
+    self.cold_size = boundary_index as u64;
+    self.rif_threshold = rif_threshold as u64;
   }
 }
 
 impl ProbeRecorder for Recorder {
-  fn record_probe_sent(&self, count: u32) {
-    self.inc(self.stats.probe.sent, count as u64);
+  fn record_probe_sent(&mut self, count: u32) {
+    self.sent += count as u64;
   }
 
-  fn record_probe_ok(&self, replica: &prober::Replica, rtt_us: u64) {
-    self.inc_vec(self.stats.probe.ok, &replica.address, 1);
-    self.hist(self.stats.probe.rtt_us, rtt_us);
+  fn record_probe_ok(&mut self, replica: u32, rtt_us: u64) {
+    if replica as usize >= self.ok.len() {
+      self.ok.resize(replica as usize + 1, 0);
+    }
+    self.ok[replica as usize] += 1;
+    self.rtt_us.push(rtt_us);
   }
 
-  fn record_probe_timeout(&self, replica: &prober::Replica) {
-    self.inc_vec(self.stats.probe.failed, &replica.address, 1);
-    self.inc(self.stats.probe.timeout, 1);
+  fn record_probe_timeout(&mut self, replica: u32) {
+    if replica as usize >= self.failed.len() {
+      self.failed.resize(replica as usize + 1, 0);
+    }
+    self.failed[replica as usize] += 1;
+    self.timeout += 1;
   }
 }
 
 impl Recorder {
-  pub fn new(envoy_config: Arc<dyn EnvoyLbConfig>, stats: Arc<LbStats>) -> Self {
+  pub fn new() -> Self {
     Self {
-      envoy_config,
-      stats,
-      seen_replicas: HashSet::new(),
+      sent: 0,
+      timeout: 0,
+      ok: Vec::new(),
+      failed: Vec::new(),
+      rtt_us: Vec::new(),
+
+      // Select stats
+      selected: Vec::new(),
+      hcl: 0,
+      hcl_hot: 0,
+      hcl_cold: 0,
+      random_fallback: 0,
+      choose_host_latency_us: Vec::new(),
+
+      // Evict stats
+      oldest: 0,
+      oldest_age: 0,
+      worst: 0,
+      worst_hot: 0,
+      worst_cold: 0,
+      expired: 0,
+      used: 0,
+      replica_removal: 0,
+
+      // Pool stats
+      size: 0,
+      hot_size: 0,
+      cold_size: 0,
+      rif_threshold: 0,
     }
   }
 
-  // Best-effort stat wrappers: errors dropped so metrics never fail selection.
-  fn inc(&self, counter: EnvoyCounterId, n: u64) {
-    // Todo we need to handle errors
-    let result = self.envoy_config.increment_counter(counter, n);
-  }
-
-  fn inc_vec(&self, counter: EnvoyCounterVecId, label: &str, n: u64) {
-    let _ = self
-      .envoy_config
-      .increment_counter_vec(counter, &[label], n);
-  }
-
-  fn gauge(&self, gauge: EnvoyGaugeId, v: u64) {
-    let _ = self.envoy_config.set_gauge(gauge, v);
-  }
-
-  fn hist(&self, hist: EnvoyHistogramId, v: u64) {
-    let _ = self.envoy_config.record_histogram_value(hist, v);
-  }
-
   /// Records a uniform-random fallback selection.
-  pub fn record_random_fallback(&self) {
-    self.inc(self.stats.select.random_fallback, 1);
+  pub fn record_random_fallback(&mut self, selected: u32) {
+    if selected as usize >= self.selected.len() {
+      self.selected.resize(selected as usize + 1, 0);
+    }
+    self.selected[selected as usize] += 1;
   }
 
   /// Records the end-to-end `choose_host` latency.
-  pub fn record_choose_host_latency(&self, choose_host_latency_us: u64) {
-    self.hist(
-      self.stats.select.choose_host_latency_us,
-      choose_host_latency_us,
+  pub fn record_choose_host_latency(&mut self, choose_host_latency_us: u64) {
+    self.choose_host_latency_us.push(choose_host_latency_us);
+  }
+
+  pub fn commit_recorded(
+    &mut self,
+    envoy_lb_config: &dyn EnvoyLbConfig,
+    envoy_lb: &dyn EnvoyLoadBalancer,
+    lb_stats: &LbStats,
+  ) {
+    let addresses = (0 .. self
+      .ok
+      .len()
+      .max(self.failed.len())
+      .max(self.selected.len()))
+      .map(|idx| {
+        envoy_lb
+          .get_healthy_host_address(0, idx)
+          .unwrap_or_else(|| String::from("Unknown"))
+      })
+      .collect::<Vec<String>>();
+
+    // Probe stats
+    inc(envoy_lb_config, lb_stats.probe.sent, self.sent);
+    inc(envoy_lb_config, lb_stats.probe.timeout, self.timeout);
+    for (idx, &ok) in self.ok.iter().enumerate() {
+      inc_vec(envoy_lb_config, lb_stats.probe.ok, &addresses[idx], ok);
+    }
+    for (idx, &failed) in self.failed.iter().enumerate() {
+      inc_vec(
+        envoy_lb_config,
+        lb_stats.probe.failed,
+        &addresses[idx],
+        failed,
+      );
+    }
+    for &rtt_us in self.rtt_us.iter() {
+      hist(envoy_lb_config, lb_stats.probe.rtt_us, rtt_us);
+    }
+
+    // Select stats
+    for (idx, &selected) in self.selected.iter().enumerate() {
+      inc_vec(
+        envoy_lb_config,
+        lb_stats.select.selected,
+        &addresses[idx],
+        selected,
+      );
+    }
+    inc(envoy_lb_config, lb_stats.select.hcl, self.hcl);
+    inc(envoy_lb_config, lb_stats.select.hcl_hot, self.hcl_hot);
+    inc(envoy_lb_config, lb_stats.select.hcl_cold, self.hcl_cold);
+    inc(
+      envoy_lb_config,
+      lb_stats.select.random_fallback,
+      self.random_fallback,
+    );
+    for &choose_host_latency_us in self.choose_host_latency_us.iter() {
+      hist(
+        envoy_lb_config,
+        lb_stats.select.choose_host_latency_us,
+        choose_host_latency_us,
+      );
+    }
+
+    // Evict stats
+    inc(envoy_lb_config, lb_stats.evict.oldest, self.oldest);
+    gauge(envoy_lb_config, lb_stats.evict.oldest_age, self.oldest_age);
+    inc(envoy_lb_config, lb_stats.evict.worst, self.worst);
+    inc(envoy_lb_config, lb_stats.evict.worst_hot, self.worst_hot);
+    inc(envoy_lb_config, lb_stats.evict.worst_cold, self.worst_cold);
+    inc(envoy_lb_config, lb_stats.evict.expired, self.expired);
+    inc(envoy_lb_config, lb_stats.evict.used, self.used);
+    inc(
+      envoy_lb_config,
+      lb_stats.evict.replica_removal,
+      self.replica_removal,
+    );
+
+    // Pool stats
+    gauge(envoy_lb_config, lb_stats.pool.size, self.size);
+    gauge(envoy_lb_config, lb_stats.pool.hot_size, self.hot_size);
+    gauge(envoy_lb_config, lb_stats.pool.cold_size, self.cold_size);
+    gauge(
+      envoy_lb_config,
+      lb_stats.pool.rif_threshold,
+      self.rif_threshold,
     );
   }
 }
@@ -265,6 +390,7 @@ impl Recorder {
 mod tests {
   use super::*;
   use envoy_proxy_dynamic_modules_rust_sdk::{MockEnvoyLbConfig, abi};
+  use std::sync::Mutex;
 
   /// Records every stat name a mock method is asked to define, so the test can
   /// assert the exact set per type — guarding against typos and miscategorised

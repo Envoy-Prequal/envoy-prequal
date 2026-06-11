@@ -40,7 +40,7 @@ impl ProberState {
 }
 
 #[derive(Clone, Debug)]
-pub struct Replica {
+struct Replica {
   pub address: String,
   pub index: usize,
   pub _priority: usize,
@@ -61,7 +61,7 @@ pub fn send_probes(
   healthy_host_count: usize,
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
-  recorder: Arc<impl ProbeRecorder + Send + Sync + 'static>,
+  recorder: Arc<Mutex<impl ProbeRecorder + Send + 'static>>,
 ) {
   let handle = PROBER_RUNTIME.handle();
 
@@ -111,12 +111,12 @@ async fn send_probes_and_update_pool(
   replicas: Vec<Replica>,
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
-  recorder: Arc<impl ProbeRecorder + Send + Sync + 'static>,
+  recorder: Arc<Mutex<impl ProbeRecorder + Send + 'static>>,
 ) -> () {
   // Carry `Replica` with the result so a failure can be attributed to its
   // backend (reqwest::Error does not reliably hold the address).
   let mut probes = JoinSet::<(Replica, Result<ProbeResult, reqwest::Error>)>::new();
-  recorder.record_probe_sent(replicas.len() as u32);
+  recorder.lock().unwrap_or_else(PoisonError::into_inner).record_probe_sent(replicas.len() as u32);
 
   for replica in replicas {
     probes.spawn(async move {
@@ -137,17 +137,20 @@ async fn send_probes_and_update_pool(
           probe_result.latency_us,
           probe_result.arrived_at,
         );
-        probe_pool
-          .lock()
-          .unwrap_or_else(PoisonError::into_inner)
-          .push(entry, recorder.as_ref());
+
         rif_distribution
           .lock()
           .unwrap_or_else(PoisonError::into_inner)
           .push(probe_result.rif as u32);
-        recorder.record_probe_ok(&replica, probe_result.rtt_us);
+
+        let mut rec = recorder.lock().unwrap_or_else(PoisonError::into_inner);
+        probe_pool
+          .lock()
+          .unwrap_or_else(PoisonError::into_inner)
+          .push(entry, &mut *rec);
+        rec.record_probe_ok(replica.index as u32, probe_result.rtt_us);
       },
-      Err(_) => recorder.record_probe_timeout(&replica),
+      Err(_) => recorder.lock().unwrap_or_else(PoisonError::into_inner).record_probe_timeout(replica.index as u32),
     }
   }
 }
