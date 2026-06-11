@@ -71,6 +71,14 @@ in the **initial response headers** (preferred — short-circuits immediately) o
 
 Probe volume is `probe_rate` × request rate (default 2 probes per request), spread across randomly chosen backends.
 
+### Open integration questions (for confirmation, against Claude hallucinations)
+
+Points in the contract that need confirmation from whoever owns the probe-answering side:
+
+1. **TLS.** The prober speaks **h2c plaintext only** — there is no TLS support today. If your backends only accept TLS, probes cannot reach them (and per the note in §4, the policy degrades silently to random selection). Confirm your probe listener accepts prior-knowledge h2c, or TLS support has to be added to the prober first.
+2. **`load` placement: headers vs. trailers.** Both work, but they are not equivalent. Header-borne load is read immediately; trailer-borne load makes the prober drain the full response body first, and a server slow to send trailers can push the probe past its 200 ms budget — counting as a failure and evicting the pooled connection. Put `load` in the **initial response headers** unless there's a hard reason not to.
+3. **Service-name semantics.** The prober fills `HealthCheckRequest.service` and `x-rpc-service` with the **Envoy cluster name** as configured on the ingress. If your middleware validates this against its own service registry, confirm what string it expects — a mismatch on a validating responder fails every probe.
+
 ## 4. Verify
 
 - Envoy boots without a `dynamic module ... not found` error → module loaded.
