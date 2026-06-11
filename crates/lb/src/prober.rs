@@ -1,4 +1,5 @@
 use crate::probe_pool::{ProbeEntry, ProbePool};
+use crate::rif_distribution::RifDistribution;
 use bytes::Bytes;
 use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
 use h2::RecvStream;
@@ -124,6 +125,7 @@ pub fn send_probes(
   probe_rate: f64,
   healthy_host_count: usize,
   probe_pool: Arc<Mutex<ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
 ) {
   let Some(runtime) = PROBER_RUNTIME.as_ref() else {
     return; // No runtime: probing disabled, selection degrades to random.
@@ -157,7 +159,7 @@ pub fn send_probes(
   let cluster_name = envoy_lb.get_cluster_name();
 
   handle.spawn(async move {
-    send_probes_and_update_pool(cluster_name, replica_ips, probe_pool).await;
+    send_probes_and_update_pool(cluster_name, replica_ips, probe_pool, rif_distribution).await;
   });
 }
 
@@ -176,6 +178,7 @@ async fn send_probes_and_update_pool(
   cluster_name: String,
   replicas: Vec<Replica>,
   probe_pool: Arc<Mutex<ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
 ) -> () {
   let mut probes = JoinSet::<Result<ProbeResult, ProbeError>>::new();
 
@@ -202,10 +205,18 @@ async fn send_probes_and_update_pool(
     }
   }
 
-  if !entries_to_add.is_empty() {
-    let Ok(mut pool) = probe_pool.lock() else {
-      return;
-    };
+  if entries_to_add.is_empty() {
+    return;
+  }
+
+  // Each lock is taken once per batch and dropped before the next is taken;
+  // a poisoned lock skips that sink without losing the other.
+  if let Ok(mut distribution) = rif_distribution.lock() {
+    for entry in &entries_to_add {
+      distribution.push(entry.rif);
+    }
+  }
+  if let Ok(mut pool) = probe_pool.lock() {
     for entry in entries_to_add {
       pool.push(entry);
     }

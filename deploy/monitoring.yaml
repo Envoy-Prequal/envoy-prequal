@@ -1,0 +1,139 @@
+# Prometheus for the k3s testbed, pinned to the client node so the backend nodes stay
+# clean. Scrapes per-replica container CPU from each kubelet's cAdvisor endpoint, every
+# Envoy admin port in the namespace (ingress + responders), and the antagonist's per-pod
+# load gauge on the server box. Serves the query API as a NodePort — Grafana runs on the
+# benchmarking server and uses http://<node>:30090 (over Tailscale) as its datasource;
+# import monitoring/grafana/dashboards/replica-cpu.json there. Storage persists on the client node.
+# Replace benchuser in hostPath with the client-node account and adjust the home
+# path if needed. Create the data directory on the node before applying this file.
+# Set runAsUser to its owner's UID and runAsGroup and fsGroup to its GID.
+# Setup: kubectl apply -f deploy/monitoring.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: prometheus, namespace: prequal }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: prequal-prometheus }
+rules:
+  - apiGroups: [""]
+    resources: [nodes, nodes/metrics, pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: prequal-prometheus }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: prequal-prometheus }
+subjects: [{ kind: ServiceAccount, name: prometheus, namespace: prequal }]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: prometheus, namespace: prequal }
+data:
+  prometheus.yml: |
+    global: { scrape_interval: 5s }
+    scrape_configs:
+      - job_name: cadvisor              # per-replica container CPU from each kubelet
+        scheme: https
+        metrics_path: /metrics/cadvisor
+        authorization: { credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token }
+        tls_config: { insecure_skip_verify: true }
+        kubernetes_sd_configs: [{ role: node }]
+        metric_relabel_configs:
+          - { source_labels: [namespace], regex: prequal, action: keep }
+      - job_name: envoy                 # ingress + all responder admin endpoints
+        metrics_path: /stats/prometheus
+        kubernetes_sd_configs: [{ role: pod, namespaces: { names: [prequal] } }]
+        relabel_configs:
+          - { source_labels: [__meta_kubernetes_pod_container_port_number], regex: "9901", action: keep }
+          - { source_labels: [__meta_kubernetes_pod_name], target_label: pod }
+      - job_name: antagonist            # antagonist.py gauge on the server box
+        static_configs: [{ targets: ["10.10.2.5:9097"] }]
+      - job_name: kube-state-metrics    # declared resource requests/limits per container
+        static_configs: [{ targets: ["kube-state-metrics:8080"] }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: prometheus, namespace: prequal }
+spec:
+  type: NodePort
+  selector: { app: prometheus }
+  ports: [{ port: 9090, nodePort: 30090 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: prometheus, namespace: prequal }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: prometheus } }
+  template:
+    metadata: { labels: { app: prometheus } }
+    spec:
+      serviceAccountName: prometheus
+      # Persistent TSDB on the client node's disk (durable across pod restarts),
+      # owned by the node user so no root chown is needed.
+      securityContext: { runAsUser: 1002, runAsGroup: 1002, fsGroup: 1002 }
+      nodeSelector: { prequal/role: client }
+      volumes:
+        - { name: config, configMap: { name: prometheus } }
+        - { name: data, hostPath: { path: /home/benchuser/prometheus-data, type: DirectoryOrCreate } }
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.4.0
+          imagePullPolicy: IfNotPresent
+          args: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=1y", "--storage.tsdb.retention.size=200GB"]
+          ports: [{ containerPort: 9090 }]
+          resources:
+            requests: { cpu: 200m, memory: 512Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          volumeMounts:
+            - { name: config, mountPath: /etc/prometheus }
+            - { name: data, mountPath: /prometheus }
+---
+# Pinned (Guaranteed, integer-CPU) containers run without a CFS quota, so cAdvisor has
+# no allocation metric for them; kube-state-metrics exports the declared limits instead.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: kube-state-metrics, namespace: prequal }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: prequal-kube-state-metrics }
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: prequal-kube-state-metrics }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: prequal-kube-state-metrics }
+subjects: [{ kind: ServiceAccount, name: kube-state-metrics, namespace: prequal }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: kube-state-metrics, namespace: prequal }
+spec:
+  selector: { app: kube-state-metrics }
+  ports: [{ port: 8080 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: kube-state-metrics, namespace: prequal }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: kube-state-metrics } }
+  template:
+    metadata: { labels: { app: kube-state-metrics } }
+    spec:
+      serviceAccountName: kube-state-metrics
+      nodeSelector: { prequal/role: client }
+      containers:
+        - name: kube-state-metrics
+          image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.13.0
+          imagePullPolicy: IfNotPresent
+          args: ["--resources=pods"]
+          ports: [{ containerPort: 8080 }]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 200m, memory: 128Mi }

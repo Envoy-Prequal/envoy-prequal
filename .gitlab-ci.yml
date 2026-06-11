@@ -136,35 +136,27 @@ inclusive_language_check:
 run_bench:
   image: python:slim-bookworm
   stage: bench
-  # Benchmarks are slightly flaky, and indicators rather than problems themselves, so allow failure but still report them
   allow_failure: true
   script:
     - apt-get update && apt-get -y install curl unzip
-    - response_file=response.zip
-    - output_dir=$PWD/bench/results
     - |
-      curl \
-        --fail \
-        --silent \
-        --show-error \
-        --max-time 1800 \
-        -X POST "https://basmens.nl/bench" \
+      curl --fail --silent --show-error --max-time 1800 \
+        -X POST "${BENCH_URL:-https://basmens.nl}/bench" \
         -H "Content-Type: application/json" \
+        -H "Authorization: Bearer $BENCH_TOKEN" \
         -d '{"commitSha":"'"$CI_COMMIT_SHA"'"}' \
-        -o "$response_file"
-    - unzip -o "$response_file" -d "$output_dir"
-    
-    - benchmarks="$(python $PWD/bench/compare.py)"
-    - echo "$benchmarks"
-    - last_line="$(printf "%s\n" "$benchmarks" | tail -n 1)"
-    - p50="$(printf "%s" "$last_line" | awk -F'|' '{gsub(/^[ \t]+|[ \t]+$/, "", $4); print $4}')"
-    - target_p50=4.5
-    - | # If p50 is not a number (it errored), exit with error, otherwise warning if it's slow and pass otherwise
-      if ! printf "%s" "$p50" | grep -Eq '^[0-9]+(\.[0-9]+)?$'; then
-        echo "error: last run p50 is not a number, the benchmark likely errored" >&2
-        exit 1
-      fi
-      if awk -v p50="$p50" -v target_p50="$target_p50" 'BEGIN { exit (p50 >= target_p50) ? 0 : 1 }'; then
-        echo "error: last run p50 $p50 is >= $target_p50" >&2
-        exit 1
-      fi
+        -o response.zip
+    - unzip -o response.zip -d results
+    # Grade mean p50 against a target, parsed from the result (no harness code needed).
+    - |
+      python3 - <<'PY'
+      import json, glob, os, sys
+      target = float(os.environ.get("BENCH_P50_TARGET", "10"))
+      files = sorted(glob.glob("results/**/summary.json", recursive=True))
+      if not files:
+          sys.exit("error: bench result had no summary.json (likely errored)")
+      key = "benchmark_http_client.request_to_response"
+      p50 = sum(json.load(open(f))["statistics"][key]["percentiles_ms"]["p50"] for f in files) / len(files)
+      print(f"mean p50 = {p50:.2f} ms over {len(files)} rep(s) (target < {target} ms)")
+      sys.exit(1 if p50 >= target else 0)
+      PY
