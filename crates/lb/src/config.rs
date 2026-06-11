@@ -51,9 +51,42 @@ impl PrequalLbConfig {
   }
   pub fn validate(&self) -> Result<(), String> {
     if let Some(q) = self.q_rif
-      && !(0.0 ..= 1.0).contains(&q)
+      && (!q.is_finite() || !(0.0 ..= 1.0).contains(&q))
     {
-      return Err(format!("q_rif {} out of range (expected 0.0..=1.0)", q));
+      return Err(format!(
+        "q_rif {} out of range or not finite (expected 0.0..=1.0)",
+        q
+      ));
+    }
+    if let Some(p) = self.probe_rate
+      && (!p.is_finite() || p < 0.0)
+    {
+      return Err(format!("probe_rate {} must be finite and >= 0.0", p));
+    }
+    if let Some(sz) = self.pool_size
+      && sz == 0
+    {
+      return Err(format!("pool_size {} out of allowed range.", sz));
+    }
+    if let Some(ms) = self.max_age_ms
+      && ms == 0
+    {
+      return Err("max_age_ms cannot be zero".to_string());
+    }
+    if let Some(w) = self.rif_distribution_window
+      && w == 0
+    {
+      return Err("rif_distribution_window cannot be zero".to_string());
+    }
+    if let Some(b) = self.b_reuse
+      && (!b.is_finite() || b < 1.0)
+    {
+      return Err(format!("b_reuse {} must be finite and >= 1.0", b));
+    }
+    if let Some(r) = self.r_remove
+      && (!r.is_finite() || r < 0.0)
+    {
+      return Err(format!("r_remove {} must be finite and >= 0.0", r));
     }
     Ok(())
   }
@@ -148,6 +181,43 @@ mod tests {
     let c = load_from(&p);
     // deny_unknown_fields → parse fails → defaults
     assert_eq!(c.effective_q_rif(), DEFAULT_Q_RIF);
+    let _ = fs::remove_file(&p);
+  }
+
+  #[test]
+  fn validate_invalid_q_rif_falls_back_to_defaults() {
+    let p = write_tmp("bad_q", r#"{"q_rif":1.5}"#);
+    let c = load_from(&p);
+    assert_eq!(c.effective_q_rif(), DEFAULT_Q_RIF);
+    let _ = fs::remove_file(&p);
+  }
+
+  #[test]
+  fn validate_negative_probe_rate_falls_back_to_defaults() {
+    let p = write_tmp("bad_probe_rate", r#"{"probe_rate":-1.0}"#);
+    let c = load_from(&p);
+    assert_eq!(c.effective_probe_rate(), DEFAULT_PROBE_RATE as f64);
+    let _ = fs::remove_file(&p);
+  }
+
+  #[test]
+  fn validate_zero_pool_size_rejected() {
+    let p = write_tmp("bad_pool", r#"{"pool_size":0}"#);
+    let c = load_from(&p);
+    assert_eq!(c.effective_pool_size(), DEFAULT_POOL_SIZE as usize);
+    let _ = fs::remove_file(&p);
+  }
+
+  #[test]
+  fn validate_boundary_values_are_accepted() {
+    let p = write_tmp(
+      "boundary",
+      r#"{"q_rif":0.0,"probe_rate":0.0,"pool_size":1,"max_age_ms":1,"rif_distribution_window":1,"b_reuse":1.0,"r_remove":0.0}"#,
+    );
+    let c = load_from(&p);
+    assert!((c.effective_q_rif() - 0.0).abs() < 1e-6);
+    assert_eq!(c.effective_pool_size(), 1);
+    assert_eq!(c.effective_max_age_ms(), 1);
     let _ = fs::remove_file(&p);
   }
 }
