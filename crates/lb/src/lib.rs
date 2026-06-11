@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn program_init() -> bool {
-  true
+  prober::runtime_available()
 }
 
 fn new_lb_config(
@@ -75,15 +75,16 @@ impl LoadBalancer for PrequalLoadBalancer {
       self.probe_pool.clone(),
     );
 
-    let mut pool = self.probe_pool.lock().unwrap();
-
-    let selected_index = if pool.len() >= 2 {
-      pool
-        .select_replica(Instant::now())
-        .unwrap_or_else(|| rand::rng().random_range(0 .. healthy_host_count) as u32)
-    } else {
-      rand::rng().random_range(0 .. healthy_host_count) as u32
+    // Poisoned pool lock (a panic on another worker) = fallback to random selection
+    let selected = match self.probe_pool.lock() {
+      Ok(mut pool) if pool.len() >= 2 => pool.select_replica(Instant::now()),
+      _ => None,
     };
+
+    // Probes carry the host index from probe time; cluster may have shrunk since
+    let selected_index = selected
+      .filter(|index| (*index as usize) < healthy_host_count)
+      .unwrap_or_else(|| rand::rng().random_range(0 .. healthy_host_count) as u32);
 
     Some(HostSelection::at_default_priority(selected_index))
   }

@@ -9,13 +9,17 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::task::JoinSet;
 
-static PROBER_RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
+static PROBER_RUNTIME: LazyLock<Option<Runtime>> = LazyLock::new(|| {
   tokio::runtime::Builder::new_multi_thread()
     .worker_threads(2)
     .enable_all()
     .build()
-    .unwrap()
+    .ok()
 });
+
+pub(crate) fn runtime_available() -> bool {
+  PROBER_RUNTIME.is_some()
+}
 
 static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
   Client::builder()
@@ -58,7 +62,10 @@ pub fn send_probes(
   healthy_host_count: usize,
   probe_pool: Arc<Mutex<ProbePool>>,
 ) {
-  let handle = PROBER_RUNTIME.handle();
+  let Some(runtime) = PROBER_RUNTIME.as_ref() else {
+    return; // No runtime: probing disabled, selection degrades to random.
+  };
+  let handle = runtime.handle();
 
   // compute the number of probes to send based on the probe rate and the remainder from the
   // previous call
