@@ -372,8 +372,11 @@ mod tests {
 
   // --- stress tests -------------------------------------------------------
 
+  use std::collections::HashSet;
   use std::collections::hash_map::DefaultHasher;
   use std::hash::{Hash, Hasher};
+  use std::sync::mpsc;
+  use std::thread;
 
   const STRESS_WRITERS: usize = 64;
   const STRESS_READERS: usize = 64;
@@ -536,5 +539,57 @@ mod tests {
     // Ring must have grown past the highest RIF written.
     let max_rif = base + (STRESS_GROW_THREADS as u32 - 1) * step + (span - 1);
     assert!(r.count() > max_rif as usize);
+  }
+
+  #[test]
+  fn rand_rif_range_test() {
+    let base = 100;
+    let span = 50;
+    let random_rif = rand_rif(&mut 413, base, span);
+    assert!(random_rif >= base && random_rif < base + span); // Check range, could be property test
+    assert_eq!(random_rif, 135); // Should always be same given seed
+  }
+
+  #[test]
+  fn thread_seed_is_stable_within_thread() {
+    let s1 = thread_seed();
+    let s2 = thread_seed();
+    assert_eq!(
+      s1, s2,
+      "thread_seed() must be deterministic within a thread"
+    );
+  }
+
+  #[test]
+  fn thread_seed_differs_across_threads() {
+    const THREADS: usize = 16;
+    let (tx, rx) = mpsc::channel();
+
+    let handles: Vec<_> = (0 .. THREADS)
+      .map(|_| {
+        let tx = tx.clone();
+        thread::spawn(move || {
+          let s = thread_seed();
+          // send seed back to the parent thread
+          tx.send(s).expect("send seed");
+        })
+      })
+      .collect();
+
+    drop(tx); // close the original sender so rx.iter() terminates when done
+
+    let seeds: Vec<u64> = rx.iter().collect();
+    for h in handles {
+      h.join().expect("join");
+    }
+
+    // Check uniqueness: converting to HashSet should preserve size if all unique.
+    let unique_count = seeds.iter().copied().collect::<HashSet<_>>().len();
+    assert_eq!(
+      unique_count,
+      seeds.len(),
+      "expected thread seeds to be unique across threads; got duplicates: {:?}",
+      seeds
+    );
   }
 }
