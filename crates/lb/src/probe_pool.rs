@@ -236,6 +236,18 @@ impl ProbePool {
     }
   }
 
+  /// A/B EXPERIMENT (rif estimator OFF): empirical q_rif-quantile of the current
+  /// pool's RIF values — the pre-estimator HCL threshold (sort probes by RIF, take
+  /// the q_rif-th). `partition_cold_hot` then treats rif > threshold as hot.
+  pub fn empirical_rif_threshold(&self, q_rif: f32) -> u32 {
+    if self.entries.is_empty() {
+      return 0;
+    }
+    let mut rifs: Vec<u32> = self.entries.iter().map(|e| e.rif).collect();
+    rifs.sort_unstable();
+    rifs[(((rifs.len() - 1) as f32) * q_rif).floor() as usize]
+  }
+
   fn partition_cold_hot(&mut self, rif_threshold: u32) -> usize {
     if self.entries.is_empty() {
       return 0;

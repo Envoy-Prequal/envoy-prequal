@@ -58,6 +58,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
       rif_distribution: self.rif_distribution.clone(),
       prober_state: ProberState::new(),
       probe_rate: self.lb_config.effective_probe_rate(),
+      q_rif: self.lb_config.effective_q_rif(),
     })
   }
 }
@@ -67,6 +68,7 @@ struct PrequalLoadBalancer {
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober_state: ProberState,
   probe_rate: f64,
+  q_rif: f32,
 }
 
 impl LoadBalancer for PrequalLoadBalancer {
@@ -85,9 +87,12 @@ impl LoadBalancer for PrequalLoadBalancer {
       self.rif_distribution.clone(),
     );
 
-    // Lock acquired only temporarily, it gets unlocked immediately after this statement
-    let rif_threshold = self.rif_distribution.lock().unwrap().get_rif_threshold();
+    // A/B EXPERIMENT — rif estimator OFF: use the empirical q_rif-quantile of the
+    // current pool's RIF (the pre-estimator HCL threshold) instead of the Gaussian
+    // RifDistribution. The estimator still runs in send_probes; only its output is
+    // bypassed here, so main vs this branch isolates the estimator's effect.
     let mut pool = self.probe_pool.lock().unwrap();
+    let rif_threshold = pool.empirical_rif_threshold(self.q_rif);
 
     let selected_index = if pool.len() >= 2 {
       pool

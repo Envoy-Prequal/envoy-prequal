@@ -71,6 +71,7 @@ impl RifDistribution {
     self.idx = (self.idx + 1) % self.samples.len();
   }
 
+  #[allow(dead_code)] // A/B branch bypasses the estimator (empirical threshold instead)
   pub fn get_rif_threshold(&self) -> u32 {
     let n = self.size.max(1) as f64;
     let mean = self.rif_acc as f64 / n;
