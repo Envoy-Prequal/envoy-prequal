@@ -143,6 +143,16 @@ mod tests {
   }
 
   #[test]
+  fn q_rif_is_one_test() {
+    // q_rif = 1 means the threshold is infinity, so all probes are cold
+    let mut distribution = RifDistribution::new(3, 1.0);
+    distribution.push(1);
+    distribution.push(500);
+    distribution.push(1000);
+    assert_eq!(distribution.get_rif_threshold(), u32::MAX);
+  }
+
+  #[test]
   fn set_q_rif_test() {
     let mut distribution = RifDistribution::new(3, 0.0);
     distribution.push(999);
