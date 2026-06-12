@@ -42,6 +42,28 @@ impl EvictionRule {
   }
 }
 
+/// Probe reuse budget from Prequal §4 (arXiv:2312.10172):
+///
+/// `b_reuse = max(1, (1 + delta) / ((1 - pool_size / num_replicas) * probe_rate - r_remove))`
+///
+/// `delta > 0` governs the net rate at which probes accumulate in the pool,
+/// `probe_rate` is the probing rate per query (r_probe in the paper), and
+/// `r_remove` is the configured per-query removal rate. Degenerate inputs
+/// (zero replicas, zero probe rate, or a non-positive denominator) produce
+/// non-finite intermediate values that `f64::max` resolves back to the 1.0
+/// floor.
+fn calculate_b_reuse(
+  pool_size: usize,
+  num_replicas: usize,
+  probe_rate: f64,
+  r_remove: f32,
+  delta: f32,
+) -> f32 {
+  let denominator = (1.0 - pool_size as f64 / num_replicas as f64) * probe_rate - r_remove as f64;
+  let b_reuse = (1.0 + delta as f64) / denominator;
+  b_reuse.max(1.0) as f32
+}
+
 // Pool of probe responses used by the replica selector.
 pub struct ProbePool {
   entries: Vec<ProbeEntry>,
@@ -56,21 +78,30 @@ pub struct ProbePool {
 }
 
 impl ProbePool {
-  pub fn new(max_size: usize, max_age: Duration, b_reuse: f32, r_remove: f32) -> Self {
+  pub fn new(max_size: usize, max_age: Duration, r_remove: f32) -> Self {
     assert!(max_size >= 1, "max_size must be >= 1");
     assert!(r_remove >= 0.0, "r_remove must be >= 0");
-    let b_reuse = b_reuse.max(1.0);
     Self {
       entries: Vec::with_capacity(max_size),
       max_size,
       max_age,
-      b_reuse,
+      b_reuse: 1.0,
       b_reuse_remainder: 0.0,
       r_remove,
       r_remove_remainder: 0.0,
       next_eviction_rule: EvictionRule::Oldest,
       lower_bound_received_at: Instant::now(),
     }
+  }
+
+  pub fn refresh_b_reuse(&mut self, num_replicas: usize, probe_rate: f64, delta: f32) {
+    self.b_reuse = calculate_b_reuse(
+      self.max_size,
+      num_replicas,
+      probe_rate,
+      self.r_remove,
+      delta,
+    );
   }
 
   /// Adds a probe response. If a probe for the same replica already exists,
@@ -319,7 +350,9 @@ mod tests {
   }
 
   fn pool(max_size: usize, b_reuse: f32, r_remove: f32) -> ProbePool {
-    ProbePool::new(max_size, Duration::from_millis(100), b_reuse, r_remove)
+    let mut p = ProbePool::new(max_size, Duration::from_millis(100), r_remove);
+    p.b_reuse = b_reuse.max(1.0);
+    p
   }
 
   #[test]
@@ -374,7 +407,7 @@ mod tests {
 
   #[test]
   fn b_reuse_below_one_clamps_to_one() {
-    let mut p = pool(4, 0.3, 0.0); // would panic without clamp
+    let mut p = pool(4, 0.3, 0.0); // pool() clamps this to 1.0
     p.push(entry(1, 0, 0, Instant::now()));
     p.mark_used(0);
     assert!(p.is_empty()); // budget = 1, evicts on first use

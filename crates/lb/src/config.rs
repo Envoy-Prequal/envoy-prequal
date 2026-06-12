@@ -14,6 +14,7 @@ const DEFAULT_POOL_SIZE: u32 = 16;
 const DEFAULT_MAX_AGE_MS: u32 = 100;
 const DEFAULT_B_REUSE: f32 = 2.0;
 const DEFAULT_R_REMOVE: f32 = 0.5;
+const DEFAULT_DELTA: f32 = 1.0;
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -25,6 +26,7 @@ pub struct PrequalLbConfig {
   pub rif_distribution_window: Option<u32>,
   pub b_reuse: Option<f32>,
   pub r_remove: Option<f32>,
+  pub delta: Option<f32>,
 }
 
 impl PrequalLbConfig {
@@ -48,6 +50,9 @@ impl PrequalLbConfig {
   }
   pub fn effective_r_remove(&self) -> f32 {
     self.r_remove.unwrap_or(DEFAULT_R_REMOVE)
+  }
+  pub fn effective_delta(&self) -> f32 {
+    self.delta.unwrap_or(DEFAULT_DELTA)
   }
 }
 
@@ -102,6 +107,7 @@ mod tests {
     assert_eq!(c.effective_max_age_ms(), DEFAULT_MAX_AGE_MS as u64);
     assert_eq!(c.effective_b_reuse(), DEFAULT_B_REUSE);
     assert_eq!(c.effective_r_remove(), DEFAULT_R_REMOVE);
+    assert_eq!(c.effective_delta(), DEFAULT_DELTA);
   }
 
   #[test]

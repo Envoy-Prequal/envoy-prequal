@@ -43,7 +43,7 @@ fn generate_inputs(iterations: u64) -> ProbeInputs {
 }
 
 fn exercise_probe_pool(iterations: u64, inputs: &ProbeInputs) {
-  let mut pool = ProbePool::new(16, Duration::from_secs(60), 4.0, 0.5);
+  let mut pool = ProbePool::new(16, Duration::from_secs(60), 0.5);
   let start = Instant::now();
 
   for i in 0 .. iterations {

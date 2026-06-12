@@ -19,6 +19,8 @@ fn program_init() -> bool {
   true
 }
 
+
+
 fn new_lb_config(
   _name: &str,
   _config: &[u8],
@@ -32,7 +34,6 @@ fn new_lb_config(
     probe_pool: Arc::new(Mutex::new(ProbePool::new(
       lb_config.effective_pool_size(),
       Duration::from_millis(lb_config.effective_max_age_ms()),
-      lb_config.effective_b_reuse(),
       lb_config.effective_r_remove(),
     ))),
     rif_distribution: Arc::new(Mutex::new(RifDistribution::new(
@@ -52,12 +53,20 @@ struct PrequalLbConfig {
 }
 
 impl LoadBalancerConfig for PrequalLbConfig {
-  fn new_load_balancer(&self, _envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
+  fn new_load_balancer(&self, envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
+    let probe_rate = self.lb_config.effective_probe_rate();
+    let delta = self.lb_config.effective_delta();
+    self
+      .probe_pool
+      .lock()
+      .unwrap()
+      .refresh_b_reuse(envoy_lb.get_hosts_count(0), probe_rate, delta);
     Box::new(PrequalLoadBalancer {
       probe_pool: self.probe_pool.clone(),
       rif_distribution: self.rif_distribution.clone(),
       prober_state: ProberState::new(),
-      probe_rate: self.lb_config.effective_probe_rate(),
+      probe_rate: probe_rate,
+      delta: delta,
     })
   }
 }
@@ -67,6 +76,7 @@ struct PrequalLoadBalancer {
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober_state: ProberState,
   probe_rate: f64,
+  delta: f32,
 }
 
 impl LoadBalancer for PrequalLoadBalancer {
@@ -98,5 +108,18 @@ impl LoadBalancer for PrequalLoadBalancer {
     };
 
     Some(HostSelection::at_default_priority(selected_index))
+  }
+
+  fn on_host_membership_update(
+    &mut self,
+    envoy_lb: &dyn EnvoyLoadBalancer,
+    _num_hosts_added: usize,
+    _num_hosts_removed: usize,
+  ) {
+    self.probe_pool.lock().unwrap().refresh_b_reuse(
+      envoy_lb.get_hosts_count(0),
+      self.probe_rate,
+      self.delta,
+    );
   }
 }
