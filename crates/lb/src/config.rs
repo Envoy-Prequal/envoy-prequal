@@ -12,7 +12,6 @@ const DEFAULT_Q_RIF: f32 = 0.75;
 const DEFAULT_PROBE_RATE: f32 = 2.0;
 const DEFAULT_POOL_SIZE: u32 = 16;
 const DEFAULT_MAX_AGE_MS: u32 = 100;
-const DEFAULT_B_REUSE: f32 = 2.0;
 const DEFAULT_R_REMOVE: f32 = 0.5;
 const DEFAULT_DELTA: f32 = 1.0;
 
@@ -24,7 +23,6 @@ pub struct PrequalLbConfig {
   pub pool_size: Option<u32>,
   pub max_age_ms: Option<u32>,
   pub rif_distribution_window: Option<u32>,
-  pub b_reuse: Option<f32>,
   pub r_remove: Option<f32>,
   pub delta: Option<f32>,
 }
@@ -44,9 +42,6 @@ impl PrequalLbConfig {
   }
   pub fn effective_window_size(&self) -> usize {
     self.rif_distribution_window.unwrap_or(100) as usize
-  }
-  pub fn effective_b_reuse(&self) -> f32 {
-    self.b_reuse.unwrap_or(DEFAULT_B_REUSE)
   }
   pub fn effective_r_remove(&self) -> f32 {
     self.r_remove.unwrap_or(DEFAULT_R_REMOVE)
@@ -105,7 +100,6 @@ mod tests {
     assert_eq!(c.effective_probe_rate(), DEFAULT_PROBE_RATE as f64);
     assert_eq!(c.effective_pool_size(), DEFAULT_POOL_SIZE as usize);
     assert_eq!(c.effective_max_age_ms(), DEFAULT_MAX_AGE_MS as u64);
-    assert_eq!(c.effective_b_reuse(), DEFAULT_B_REUSE);
     assert_eq!(c.effective_r_remove(), DEFAULT_R_REMOVE);
     assert_eq!(c.effective_delta(), DEFAULT_DELTA);
   }
