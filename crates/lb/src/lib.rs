@@ -1,7 +1,7 @@
 #![allow(unpredictable_function_pointer_comparisons)]
 
 mod config;
-mod metrics;
+pub mod metrics;
 pub mod probe_pool;
 mod prober;
 mod rif_distribution;
@@ -136,7 +136,10 @@ impl LoadBalancer for PrequalLoadBalancer {
     drop(pool);
 
     // Commit done before, so that this call is included in the measured time
-    let lock = self.envoy_lb_config_lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let lock = self
+      .envoy_lb_config_lock
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
     rec.commit_recorded(self.envoy_lb_config.as_ref(), envoy_lb, self.stats.as_ref());
     drop(lock);
 

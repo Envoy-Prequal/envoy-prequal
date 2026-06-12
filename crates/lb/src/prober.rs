@@ -116,7 +116,10 @@ async fn send_probes_and_update_pool(
   // Carry `Replica` with the result so a failure can be attributed to its
   // backend (reqwest::Error does not reliably hold the address).
   let mut probes = JoinSet::<(Replica, Result<ProbeResult, reqwest::Error>)>::new();
-  recorder.lock().unwrap_or_else(PoisonError::into_inner).record_probe_sent(replicas.len() as u32);
+  recorder
+    .lock()
+    .unwrap_or_else(PoisonError::into_inner)
+    .record_probe_sent(replicas.len() as u32);
 
   for replica in replicas {
     probes.spawn(async move {
@@ -150,7 +153,10 @@ async fn send_probes_and_update_pool(
           .push(entry, &mut *rec);
         rec.record_probe_ok(replica.index as u32, probe_result.rtt_us);
       },
-      Err(_) => recorder.lock().unwrap_or_else(PoisonError::into_inner).record_probe_timeout(replica.index as u32),
+      Err(_) => recorder
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .record_probe_timeout(replica.index as u32),
     }
   }
 }
