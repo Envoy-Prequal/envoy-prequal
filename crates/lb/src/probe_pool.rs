@@ -118,6 +118,18 @@ impl ProbePool {
     }
   }
 
+  /// Empirical q_rif-quantile of the current pool's RIF values — the HCL threshold
+  /// before the Gaussian RifDistribution estimator was introduced. Used by the
+  /// estimator-off A/B build.
+  pub fn empirical_rif_threshold(&self, q_rif: f32) -> u32 {
+    if self.entries.is_empty() {
+      return 0;
+    }
+    let mut rifs: Vec<u32> = self.entries.iter().map(|e| e.rif).collect();
+    rifs.sort_unstable();
+    rifs[(((rifs.len() - 1) as f32) * q_rif).floor() as usize]
+  }
+
   /// Per-query housekeeping. Evicts expired probes, records the self-send
   /// for `picked` if the selector chose a replica from this pool (paper §4
   /// self-send compensation), and applies the per-query "remove worst"
