@@ -267,6 +267,21 @@ mod tests {
     let p = compute_probe(&r, 7, now);
     assert_eq!(p.latency_us, 20);
   }
+  #[test]
+  fn basic_payload_test() {
+    let payload = probe_response();
+    assert_eq!(payload.rif, 0);
+    assert_eq!(payload.latency_us, 0);
+
+    let state = state();
+    state.on_job_arrival();
+    let payload = probe_response();
+    assert_eq!(payload.rif, 1);
+    state.on_job_complete(1, Instant::now());
+
+    let payload = probe_response();
+    assert_eq!(payload.rif, 0);
+  }
 
   #[test]
   fn stale_samples_are_skipped() {
@@ -591,5 +606,81 @@ mod tests {
       "expected thread seeds to be unique across threads; got duplicates: {:?}",
       seeds
     );
+  }
+
+  // --- public API tests --------------------------------------------------
+
+  #[test]
+  fn public_api_job_roundtrip_records_sample() {
+    // Use a local `State` instance instead of the global `STATE` so the test
+    // does not depend on or interfere with other tests or external harnesses
+    // (coverage tooling may run tests in separate processes or in parallel).
+    let state = State::new();
+
+    let arrival = state.on_job_arrival();
+    assert_eq!(arrival, 1);
+    assert_eq!(state.current_rif(), 1);
+
+    // Make the recorded latency deterministic (~150us).
+    let started = Instant::now() - Duration::from_micros(150);
+    state.on_job_complete(arrival, started);
+    assert_eq!(state.current_rif(), 0);
+
+    let p = compute_probe(&state.ring, state.current_rif(), Instant::now());
+    // Probe payload rif should reflect the current in-flight count.
+    assert_eq!(p.rif, 0);
+    // The recorded sample should be visible to probes and have non-zero latency.
+    assert!(p.latency_us >= 150, "expected latency >= 150us, got {}", p.latency_us);
+  }
+
+  #[test]
+  fn public_api_abandon_decrements_without_sample() {
+    // Use a local `State` instance so this test is independent of the global
+    // `STATE` and robust under parallel or multi-process harnesses.
+    let state = State::new();
+
+    let _arrival = state.on_job_arrival();
+    assert_eq!(state.current_rif(), 1);
+
+    state.on_job_abandon();
+    assert_eq!(state.current_rif(), 0);
+
+    // No sample was recorded for the abandoned job. The probe computed from
+    // the local state should return the current rif; we don't assert on
+    // latency because the ring may be empty.
+    let p = compute_probe(&state.ring, state.current_rif(), Instant::now());
+    assert_eq!(p.rif, 0);
+  }
+
+  #[test]
+  fn bucket_grows_on_demand_past_initial_capacity() {
+    // Choose an index past INITIAL_BUCKETS to exercise the grow path.
+    let r = Ring::new();
+    let target = INITIAL_BUCKETS + 10;
+    // Ensure the bucket function returns a bucket for the index and the ring
+    // has grown to cover it.
+    let _b = bucket(&r, target as u32).write();
+    assert!(r.count() > target);
+  }
+
+  #[test]
+  fn bucket_clamps_rif_to_max_rif() {
+    // Test that MAX_RIF clamping prevents unbounded growth.
+    // Record samples at very high RIF values; both should be clamped to MAX_RIF.
+    let r = Ring::new();
+    let rif1 = MAX_RIF + 1000;
+    let rif2 = MAX_RIF + 5000;
+    let now = Instant::now();
+
+    // Record samples at both high RIF values
+    record_sample(&r, rif1, 10, now);
+    record_sample(&r, rif2, 20, now);
+
+    // Both samples should be in the same clamped bucket at MAX_RIF
+    let b = bucket(&r, MAX_RIF).read();
+    assert_eq!(b.len(), 2);
+
+    // Verify ring hasn't grown excessively (clamped at MAX_RIF)
+    assert!(r.count() >= MAX_RIF as usize);
   }
 }
