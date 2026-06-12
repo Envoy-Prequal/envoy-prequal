@@ -43,8 +43,8 @@ pub struct EvictStats {
 /// Gauges describing current pool state.
 pub struct PoolStats {
   pub size: EnvoyGaugeId,
-  pub hot_size: EnvoyGaugeId,
-  pub cold_size: EnvoyGaugeId,
+  pub size_hot: EnvoyGaugeId,
+  pub size_cold: EnvoyGaugeId,
   pub rif_threshold: EnvoyGaugeId,
 }
 
@@ -108,8 +108,8 @@ impl LbStats {
       },
       pool: PoolStats {
         size: gauge("pool_size")?,
-        hot_size: gauge("pool_hot_size")?,
-        cold_size: gauge("pool_cold_size")?,
+        size_hot: gauge("pool_size_hot")?,
+        size_cold: gauge("pool_size_cold")?,
         rif_threshold: gauge("rif_threshold")?,
       },
     }))
@@ -197,8 +197,8 @@ pub struct Recorder {
 
   // Pool stats
   pub size: u64,
-  pub hot_size: u64,
-  pub cold_size: u64,
+  pub size_hot: u64,
+  pub size_cold: u64,
   pub rif_threshold: u64,
 }
 
@@ -243,8 +243,8 @@ impl PoolRecorder for Recorder {
 
   fn record_partition(&mut self, pool_size: usize, boundary_index: usize, rif_threshold: u32) {
     self.size = pool_size as u64;
-    self.hot_size = (pool_size - boundary_index) as u64;
-    self.cold_size = boundary_index as u64;
+    self.size_hot = (pool_size - boundary_index) as u64;
+    self.size_cold = boundary_index as u64;
     self.rif_threshold = rif_threshold as u64;
   }
 }
@@ -303,8 +303,8 @@ impl Recorder {
 
       // Pool stats
       size: 0,
-      hot_size: 0,
-      cold_size: 0,
+      size_hot: 0,
+      size_cold: 0,
       rif_threshold: 0,
     }
   }
@@ -380,8 +380,8 @@ impl Recorder {
 
     // Pool stats
     gauge(cfg, stat.pool.size, self.size);
-    gauge(cfg, stat.pool.hot_size, self.hot_size);
-    gauge(cfg, stat.pool.cold_size, self.cold_size);
+    gauge(cfg, stat.pool.size_hot, self.size_hot);
+    gauge(cfg, stat.pool.size_cold, self.size_cold);
     gauge(cfg, stat.pool.rif_threshold, self.rif_threshold);
   }
 }
@@ -453,26 +453,33 @@ mod tests {
       [
         "prequal_lb_evict_expired",
         "prequal_lb_evict_oldest",
-        "prequal_lb_evict_reuse_budget",
+        "prequal_lb_evict_replica_removal",
+        "prequal_lb_evict_used",
         "prequal_lb_evict_worst",
+        "prequal_lb_evict_worst_cold",
+        "prequal_lb_evict_worst_hot",
         "prequal_lb_probes_sent",
         "prequal_lb_probes_timeout",
-        "prequal_lb_select_chose_cold",
-        "prequal_lb_select_chose_hot",
         "prequal_lb_select_hcl",
+        "prequal_lb_select_hcl_cold",
+        "prequal_lb_select_hcl_hot",
         "prequal_lb_select_random_fallback",
       ]
     );
     assert_eq!(
       sorted(&counter_vecs),
-      ["prequal_lb_probes_failed", "prequal_lb_probes_ok"]
+      [
+        "prequal_lb_probes_failed",
+        "prequal_lb_probes_ok",
+        "prequal_lb_select_selected"
+      ]
     );
     assert_eq!(
       sorted(&gauges),
       [
-        "prequal_lb_pool_cold_size",
-        "prequal_lb_pool_hot_size",
         "prequal_lb_pool_size",
+        "prequal_lb_pool_size_cold",
+        "prequal_lb_pool_size_hot",
         "prequal_lb_rif_limit_current",
       ]
     );
@@ -486,7 +493,7 @@ mod tests {
   }
 
   #[test]
-  fn register_bails_on_first_error() {
+  fn register_returns_none_on_error() {
     let mut cfg = MockEnvoyLbConfig::new();
     cfg
       .expect_define_counter()

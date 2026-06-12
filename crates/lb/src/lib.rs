@@ -100,8 +100,6 @@ impl LoadBalancer for PrequalLoadBalancer {
       return None;
     }
 
-    // self.recorder.drain_pending();
-
     prober::send_probes(
       envoy_lb,
       &mut self.prober_state,
@@ -114,17 +112,13 @@ impl LoadBalancer for PrequalLoadBalancer {
 
     // Lock acquired only temporarily, it gets unlocked immediately after this statement
     let rif_threshold = self.rif_distribution.lock().unwrap().get_rif_threshold();
-
-    // A prober panic under lock poisons the pool permanently; unwrapping would
-    // panic choose_host on every request and kill the LB. The pool has no broken
-    // invariant on panic, so recover the guard and keep serving.
     let mut rec = self.recorder.lock().unwrap_or_else(PoisonError::into_inner);
     let mut pool = self
       .probe_pool
       .lock()
       .unwrap_or_else(PoisonError::into_inner);
 
-    // Below 2 probes, HCL has nothing to compare; fall back to uniform random.
+    // Below 2 probes the pool is too empty for meaningful selection, fall back to uniform random.
     let selected_index = if pool.len() >= 2 {
       pool
         .select_replica(Instant::now(), rif_threshold, &mut *rec)
