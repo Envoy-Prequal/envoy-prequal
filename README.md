@@ -96,41 +96,11 @@ Envoy admin / stats: `http://localhost:9901`.
 | `b_reuse` | float | `2.0` | Per-probe reuse budget |
 | `r_remove` | float | `0.5` | Per-query eviction rate |
 
-## Benchmark
+## Benchmarking
 
-`bench/run.py` is self-contained — it builds the Rust modules, starts the stack, waits for the cluster to stabilize, runs Nighthawk, saves results, then tears everything down. No prior build or `compose up` needed.
-
-```bash
-python bench/run.py --policy prequal --profile realistic
-```
-
-Available `--policy` values: `prequal`, `round_robin`, `least_request`, `random`, `peak_ewma`.  
-Available `--profile` values: `realistic`, `one-of-each`.
-
-Results land in `bench/results/<policy>-<profile>-<UTC-timestamp>/`:
-
-| File | Contents |
-|------|----------|
-| `nighthawk.json` | Raw Nighthawk output |
-| `envoy_stats.txt` | Envoy admin `/stats` snapshot |
-| `compose.yml` | Resolved Compose config used for this run |
-| `envoy.yaml` | Envoy config used for this run |
-| `summary.json` | p50/p95/p99/p999 latency + counters |
-
-Compare two or more saved runs:
-
-```bash
-python bench/compare.py
-```
-
-### Backend profiles
-
-Profiles are defined in `compose.yaml`. Each backend mixes three workload knobs (mean ± SD):
-
-| Knob | Meaning |
-|------|---------|
-| `HASH_CALCULATIONS` | CPU-bound xorshift loop iterations |
-| `RANDOM_ARRAY_ACCESSES` | Random reads/writes into a 10 MiB buffer (memory-bound) |
-| `IO_OPERATIONS` | Synchronous read/write cycles against a tmp file (IO-bound) |
-
-The `realistic` profile mixes `fast` (5×), `medium` (3×), `slow` (2×) replicas. The `one-of-each` profile spins up one of each pure-CPU / RAM / IO fast & slow variant. Edit `deploy.replicas` on a service in `compose.yaml` to change the mix; set to `0` to omit.
+The load-testing harness — synthetic backend fleet, Nighthawk load generation, the CPU
+antagonist, and the policy-comparison driver — lives in a separate internal repo and is run
+by the internal bench server (it benchmarks each commit; see the `run_bench` CI job). This
+repo ships no harness code. The synthetic backend's per-request workload knobs
+(`HASH_CALCULATIONS`, `RANDOM_ARRAY_ACCESSES`, `IO_OPERATIONS`) are set through the
+`service/` env vars — see [service/README.md](service/README.md).

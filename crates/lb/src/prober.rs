@@ -1,6 +1,5 @@
-#![allow(dead_code)]
-
 use crate::probe_pool::{ProbeEntry, ProbePool};
+use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
 use prequal_common::ProbePayload;
 use rand::rngs::ThreadRng;
@@ -21,7 +20,7 @@ static PROBER_RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
 
 static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
   Client::builder()
-    .timeout(Duration::from_millis(100))
+    .timeout(Duration::from_millis(3))
     .build()
     .unwrap()
 });
@@ -43,16 +42,14 @@ impl ProberState {
 struct Replica {
   address: String,
   index: usize,
-  priority: usize,
+  _priority: usize,
 }
 
 struct ProbeResult {
   rif: usize,
-  latency_us: f64,
+  latency_us: u32,
   replica: Replica,
 }
-
-
 
 fn get_probe_amount(probe_rate: f64, prober_state: &mut ProberState) -> usize {
   let mut probe_amount = probe_rate.floor() as usize;
@@ -83,7 +80,7 @@ fn get_replica_ips_to_probe(
       Some(Replica {
         index: *index,
         address,
-        priority: 0,
+        _priority: 0,
       })
     })
     .collect::<Vec<Replica>>()
@@ -96,6 +93,7 @@ pub fn send_probes_async(
   probe_rate: f64,
   healthy_host_count: usize,
   probe_pool: Arc<Mutex<ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
 ) {
   let handle = PROBER_RUNTIME.handle();
 
@@ -103,7 +101,7 @@ pub fn send_probes_async(
     get_replica_ips_to_probe(envoy_lb, prober_state, probe_rate, healthy_host_count);
 
   handle.spawn(async move {
-    send_probes_and_update_pool(replica_ips, probe_pool).await;
+    send_probes_and_update_pool(replica_ips, probe_pool, rif_distribution).await;
   });
 }
 
@@ -114,6 +112,7 @@ pub fn send_probes_sync(
   probe_rate: f64,
   healthy_host_count: usize,
   probe_pool: Arc<Mutex<ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
 ) {
   let replica_ips =
     get_replica_ips_to_probe(envoy_lb, prober_state, probe_rate, healthy_host_count);
@@ -121,7 +120,7 @@ pub fn send_probes_sync(
   PROBER_RUNTIME.block_on(async move {
     let _ = tokio::time::timeout(
       Duration::from_millis(150),
-      send_probes_and_update_pool(replica_ips, probe_pool),
+      send_probes_and_update_pool(replica_ips, probe_pool, rif_distribution),
     )
     .await;
   });
@@ -141,6 +140,7 @@ fn pick_replicas_to_probe(probe_amount: usize, healthy_host_count: usize) -> Vec
 async fn send_probes_and_update_pool(
   replicas: Vec<Replica>,
   probe_pool: Arc<Mutex<ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
 ) -> () {
   let mut probes = JoinSet::<Result<ProbeResult, reqwest::Error>>::new();
 
@@ -153,12 +153,15 @@ async fn send_probes_and_update_pool(
       let entry = ProbeEntry::new(
         probe_result.replica.index as u32,
         probe_result.rif as u32,
-        Duration::from_micros(probe_result.latency_us as u64),
+        probe_result.latency_us,
         Instant::now(),
       );
 
       if let Ok(mut pool) = probe_pool.lock() {
         pool.push(entry);
+      }
+      if let Ok(mut distribution) = rif_distribution.lock() {
+        distribution.push(probe_result.rif as u32);
       }
     }
   }
@@ -172,7 +175,7 @@ async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
 
   Ok(ProbeResult {
     rif: payload.rif as usize,
-    latency_us: payload.latency_us as f64,
+    latency_us: payload.latency_us,
     replica: replica.clone(),
   })
 }

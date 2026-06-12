@@ -25,6 +25,7 @@ pub struct PrequalLbConfig {
   pub probe_rate: Option<f32>,
   pub pool_size: Option<u32>,
   pub max_age_ms: Option<u32>,
+  pub rif_distribution_window: Option<u32>,
   pub b_reuse: Option<f32>,
   pub r_remove: Option<f32>,
   pub sync_probing: Option<bool>,
@@ -42,6 +43,9 @@ impl PrequalLbConfig {
   }
   pub fn effective_max_age_ms(&self) -> u64 {
     self.max_age_ms.unwrap_or(DEFAULT_MAX_AGE_MS) as u64
+  }
+  pub fn effective_window_size(&self) -> usize {
+    self.rif_distribution_window.unwrap_or(100) as usize
   }
   pub fn effective_b_reuse(&self) -> f32 {
     self.b_reuse.unwrap_or(DEFAULT_B_REUSE)
@@ -98,7 +102,7 @@ mod tests {
 
   #[test]
   fn missing_file_uses_defaults() {
-    let c = load_from(Path::new("/nonexistent/path"));
+    let c = load_from(Path::new("/non/existent/path"));
     assert_eq!(c.effective_q_rif(), DEFAULT_Q_RIF);
     assert_eq!(c.effective_probe_rate(), DEFAULT_PROBE_RATE as f64);
     assert_eq!(c.effective_pool_size(), DEFAULT_POOL_SIZE as usize);
