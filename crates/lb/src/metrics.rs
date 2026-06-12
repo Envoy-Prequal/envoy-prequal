@@ -1,4 +1,5 @@
 use crate::probe_pool::HclClassification;
+use envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_metrics_result;
 use envoy_proxy_dynamic_modules_rust_sdk::{
   EnvoyCounterId,
   EnvoyCounterVecId,
@@ -6,6 +7,7 @@ use envoy_proxy_dynamic_modules_rust_sdk::{
   EnvoyHistogramId,
   EnvoyLbConfig,
   EnvoyLoadBalancer,
+  envoy_log_warn,
 };
 use std::sync::Arc;
 
@@ -132,13 +134,31 @@ pub trait ProbeRecorder: PoolRecorder {
   fn record_probe_timeout(&mut self, replica: u32);
 }
 
-// Best-effort stat wrappers: errors dropped so metrics never fail selection.
-fn inc(envoy_lb_config: &dyn EnvoyLbConfig, counter: EnvoyCounterId, n: &mut u64) {
-  // Todo we need to handle errors better for all of these
-  let result = envoy_lb_config.increment_counter(counter, *n);
+fn handle_metric_result(
+    result: Result<(), envoy_dynamic_module_type_metrics_result>,
+    metric_id: usize,
+    kind: &str,
+  ) -> bool {
+    match result.err().unwrap_or(envoy_dynamic_module_type_metrics_result::Success) {
+      envoy_dynamic_module_type_metrics_result::Success => true,
+      envoy_dynamic_module_type_metrics_result::Frozen => {
+        envoy_log_warn!("Cannot update {kind} {metric_id} because it is frozen");
+        false
+      },
+      envoy_dynamic_module_type_metrics_result::MetricNotFound => {
+        envoy_log_warn!("Cannot update {kind} {metric_id} because it was not found");
+        false
+      },
+      envoy_dynamic_module_type_metrics_result::InvalidLabels => {
+        envoy_log_warn!("Cannot update {kind} {metric_id} because of invalid labels");
+        false
+      },
+    }
+  }
 
-  // On success
-  if result.is_ok() {
+fn inc(envoy_lb_config: &dyn EnvoyLbConfig, counter: EnvoyCounterId, n: &mut u64) {
+  let result = envoy_lb_config.increment_counter(counter, *n);
+  if handle_metric_result(result, counter.0, "counter") {
     *n = 0;
   }
 }
@@ -150,21 +170,21 @@ fn inc_vec(
   n: &mut u64,
 ) {
   let result = envoy_lb_config.increment_counter_vec(counter, &[label], *n);
-
-  if result.is_ok() {
+  if handle_metric_result(result, counter.0, "counter_vec") {
     *n = 0;
   }
 }
 
 fn gauge(envoy_lb_config: &dyn EnvoyLbConfig, gauge: EnvoyGaugeId, v: u64) {
-  let _ = envoy_lb_config.set_gauge(gauge, v);
+  let result = envoy_lb_config.set_gauge(gauge, v);
+  handle_metric_result(result, gauge.0, "gauge");
 }
 
 fn hist(envoy_lb_config: &dyn EnvoyLbConfig, hist: EnvoyHistogramId, samples: &mut Vec<u64>) {
-  for &sample in samples.iter() {
-    let _ = envoy_lb_config.record_histogram_value(hist, sample);
-  }
-  samples.clear();
+  samples.retain(|sample| {
+    let result = envoy_lb_config.record_histogram_value(hist, *sample);
+    !handle_metric_result(result, hist.0, "histogram")
+  });
 }
 
 pub struct Recorder {
