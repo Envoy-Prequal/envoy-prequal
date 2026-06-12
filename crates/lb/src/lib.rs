@@ -68,8 +68,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
       rif_distribution: self.rif_distribution.clone(),
       prober_state: ProberState::new(),
       probe_rate: self.lb_config.effective_probe_rate(),
-      recorder: Arc::new(Mutex::new(Recorder::new())),
-      stats: self.lb_stats.clone(),
+      recorder: Arc::new(Mutex::new(Recorder::new(self.lb_stats.clone()))),
       envoy_lb_config_lock: self.recorder_commit_lock.clone(),
     })
   }
@@ -82,7 +81,7 @@ struct PrequalLoadBalancer {
   prober_state: ProberState,
   probe_rate: f64,
   recorder: Arc<Mutex<Recorder>>,
-  stats: Arc<LbStats>,
+  // This will have to get refactored later, scheduling maybe?
   envoy_lb_config_lock: Arc<Mutex<()>>,
 }
 
@@ -129,9 +128,9 @@ impl LoadBalancer for PrequalLoadBalancer {
     let selected_index = if pool.len() >= 2 {
       pool
         .select_replica(Instant::now(), rif_threshold, &mut *rec)
-        .unwrap_or_else(|| backup_selection(healthy_host_count, &mut *rec))
+        .unwrap_or_else(|| backup_selection(healthy_host_count, &mut rec))
     } else {
-      backup_selection(healthy_host_count, &mut *rec)
+      backup_selection(healthy_host_count, &mut rec)
     };
     drop(pool);
 
@@ -140,7 +139,7 @@ impl LoadBalancer for PrequalLoadBalancer {
       .envoy_lb_config_lock
       .lock()
       .unwrap_or_else(PoisonError::into_inner);
-    rec.commit_recorded(self.envoy_lb_config.as_ref(), envoy_lb, self.stats.as_ref());
+    rec.commit_recorded(self.envoy_lb_config.as_ref(), envoy_lb);
     drop(lock);
 
     rec.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
