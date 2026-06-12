@@ -133,21 +133,38 @@ pub trait ProbeRecorder: PoolRecorder {
 }
 
 // Best-effort stat wrappers: errors dropped so metrics never fail selection.
-fn inc(envoy_lb_config: &dyn EnvoyLbConfig, counter: EnvoyCounterId, n: u64) {
-  // Todo we need to handle errors
-  let result = envoy_lb_config.increment_counter(counter, n);
+fn inc(envoy_lb_config: &dyn EnvoyLbConfig, counter: EnvoyCounterId, n: &mut u64) {
+  // Todo we need to handle errors better for all of these
+  let result = envoy_lb_config.increment_counter(counter, *n);
+
+  // On success
+  if result.is_ok() {
+    *n = 0;
+  }
 }
 
-fn inc_vec(envoy_lb_config: &dyn EnvoyLbConfig, counter: EnvoyCounterVecId, label: &str, n: u64) {
-  let _ = envoy_lb_config.increment_counter_vec(counter, &[label], n);
+fn inc_vec(
+  envoy_lb_config: &dyn EnvoyLbConfig,
+  counter: EnvoyCounterVecId,
+  label: &str,
+  n: &mut u64,
+) {
+  let result = envoy_lb_config.increment_counter_vec(counter, &[label], *n);
+
+  if result.is_ok() {
+    *n = 0;
+  }
 }
 
 fn gauge(envoy_lb_config: &dyn EnvoyLbConfig, gauge: EnvoyGaugeId, v: u64) {
   let _ = envoy_lb_config.set_gauge(gauge, v);
 }
 
-fn hist(envoy_lb_config: &dyn EnvoyLbConfig, hist: EnvoyHistogramId, v: u64) {
-  let _ = envoy_lb_config.record_histogram_value(hist, v);
+fn hist(envoy_lb_config: &dyn EnvoyLbConfig, hist: EnvoyHistogramId, samples: &mut Vec<u64>) {
+  for &sample in samples.iter() {
+    let _ = envoy_lb_config.record_histogram_value(hist, sample);
+  }
+  samples.clear();
 }
 
 pub struct Recorder {
@@ -305,6 +322,9 @@ impl Recorder {
     envoy_lb: &dyn EnvoyLoadBalancer,
     lb_stats: &LbStats,
   ) {
+    // Shorter name
+    let cfg = envoy_lb_config;
+
     let addresses = (0 .. self
       .ok
       .len()
@@ -318,71 +338,53 @@ impl Recorder {
       .collect::<Vec<String>>();
 
     // Probe stats
-    inc(envoy_lb_config, lb_stats.probe.sent, self.sent);
-    inc(envoy_lb_config, lb_stats.probe.timeout, self.timeout);
-    for (idx, &ok) in self.ok.iter().enumerate() {
-      inc_vec(envoy_lb_config, lb_stats.probe.ok, &addresses[idx], ok);
+    inc(cfg, lb_stats.probe.sent, &mut self.sent);
+    inc(cfg, lb_stats.probe.timeout, &mut self.timeout);
+    for (idx, ok) in self.ok.iter_mut().enumerate() {
+      inc_vec(cfg, lb_stats.probe.ok, &addresses[idx], ok);
     }
-    for (idx, &failed) in self.failed.iter().enumerate() {
-      inc_vec(
-        envoy_lb_config,
-        lb_stats.probe.failed,
-        &addresses[idx],
-        failed,
-      );
+    for (idx, failed) in self.failed.iter_mut().enumerate() {
+      inc_vec(cfg, lb_stats.probe.failed, &addresses[idx], failed);
     }
-    for &rtt_us in self.rtt_us.iter() {
-      hist(envoy_lb_config, lb_stats.probe.rtt_us, rtt_us);
-    }
+    hist(cfg, lb_stats.probe.rtt_us, &mut self.rtt_us);
 
     // Select stats
-    for (idx, &selected) in self.selected.iter().enumerate() {
-      inc_vec(
-        envoy_lb_config,
-        lb_stats.select.selected,
-        &addresses[idx],
-        selected,
-      );
+    for (idx, selected) in self.selected.iter_mut().enumerate() {
+      inc_vec(cfg, lb_stats.select.selected, &addresses[idx], selected);
     }
-    inc(envoy_lb_config, lb_stats.select.hcl, self.hcl);
-    inc(envoy_lb_config, lb_stats.select.hcl_hot, self.hcl_hot);
-    inc(envoy_lb_config, lb_stats.select.hcl_cold, self.hcl_cold);
+    inc(cfg, lb_stats.select.hcl, &mut self.hcl);
+    inc(cfg, lb_stats.select.hcl_hot, &mut self.hcl_hot);
+    inc(cfg, lb_stats.select.hcl_cold, &mut self.hcl_cold);
     inc(
-      envoy_lb_config,
+      cfg,
       lb_stats.select.random_fallback,
-      self.random_fallback,
+      &mut self.random_fallback,
     );
-    for &choose_host_latency_us in self.choose_host_latency_us.iter() {
-      hist(
-        envoy_lb_config,
-        lb_stats.select.choose_host_latency_us,
-        choose_host_latency_us,
-      );
-    }
+    hist(
+      cfg,
+      lb_stats.select.choose_host_latency_us,
+      &mut self.choose_host_latency_us,
+    );
 
     // Evict stats
-    inc(envoy_lb_config, lb_stats.evict.oldest, self.oldest);
-    gauge(envoy_lb_config, lb_stats.evict.oldest_age, self.oldest_age);
-    inc(envoy_lb_config, lb_stats.evict.worst, self.worst);
-    inc(envoy_lb_config, lb_stats.evict.worst_hot, self.worst_hot);
-    inc(envoy_lb_config, lb_stats.evict.worst_cold, self.worst_cold);
-    inc(envoy_lb_config, lb_stats.evict.expired, self.expired);
-    inc(envoy_lb_config, lb_stats.evict.used, self.used);
+    inc(cfg, lb_stats.evict.oldest, &mut self.oldest);
+    gauge(cfg, lb_stats.evict.oldest_age, self.oldest_age);
+    inc(cfg, lb_stats.evict.worst, &mut self.worst);
+    inc(cfg, lb_stats.evict.worst_hot, &mut self.worst_hot);
+    inc(cfg, lb_stats.evict.worst_cold, &mut self.worst_cold);
+    inc(cfg, lb_stats.evict.expired, &mut self.expired);
+    inc(cfg, lb_stats.evict.used, &mut self.used);
     inc(
-      envoy_lb_config,
+      cfg,
       lb_stats.evict.replica_removal,
-      self.replica_removal,
+      &mut self.replica_removal,
     );
 
     // Pool stats
-    gauge(envoy_lb_config, lb_stats.pool.size, self.size);
-    gauge(envoy_lb_config, lb_stats.pool.hot_size, self.hot_size);
-    gauge(envoy_lb_config, lb_stats.pool.cold_size, self.cold_size);
-    gauge(
-      envoy_lb_config,
-      lb_stats.pool.rif_threshold,
-      self.rif_threshold,
-    );
+    gauge(cfg, lb_stats.pool.size, self.size);
+    gauge(cfg, lb_stats.pool.hot_size, self.hot_size);
+    gauge(cfg, lb_stats.pool.cold_size, self.cold_size);
+    gauge(cfg, lb_stats.pool.rif_threshold, self.rif_threshold);
   }
 }
 
