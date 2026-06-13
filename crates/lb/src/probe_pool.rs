@@ -1,3 +1,4 @@
+use envoy_proxy_dynamic_modules_rust_sdk::envoy_log_warn;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,9 +45,9 @@ impl EvictionRule {
 
 /// Probe reuse budget from Prequal §4 (arXiv:2312.10172):
 ///
-/// `b_reuse = max(1, (1 + delta) / ((1 - pool_size / num_replicas) * probe_rate - r_remove))`
+/// `b_reuse = max(1, (1 + reuse_delta) / ((1 - pool_size / num_replicas) * probe_rate - r_remove))`
 ///
-/// `delta > 0` governs the net rate at which probes accumulate in the pool,
+/// `reuse_delta > 0` governs the net rate at which probes accumulate in the pool,
 /// `probe_rate` is the probing rate per query (r_probe in the paper), and
 /// `r_remove` is the configured per-query removal rate. Degenerate inputs
 /// (zero replicas, zero probe rate, or a non-positive denominator) produce
@@ -57,10 +58,17 @@ fn calculate_b_reuse(
   num_replicas: usize,
   probe_rate: f64,
   r_remove: f32,
-  delta: f32,
+  reuse_delta: f32,
 ) -> f32 {
   let denominator = (1.0 - pool_size as f64 / num_replicas as f64) * probe_rate - r_remove as f64;
-  let b_reuse = (1.0 + delta as f64) / denominator;
+  if denominator <= 0.01 {
+    envoy_log_warn!(
+      "Calculated b_reuse is very big or infinite, decrease r_remove, increase probe rate, reduce \
+       pool size, or increase num_replicas if this is unintended."
+    );
+    return f32::INFINITY;
+  }
+  let b_reuse = (1.0 + reuse_delta as f64) / denominator;
   b_reuse.max(1.0) as f32
 }
 
@@ -69,6 +77,7 @@ pub struct ProbePool {
   entries: Vec<ProbeEntry>,
   max_size: usize,
   max_age: Duration,
+  reuse_delta: f32,
   b_reuse: f32,
   b_reuse_remainder: f32,
   r_remove: f32,
@@ -78,13 +87,14 @@ pub struct ProbePool {
 }
 
 impl ProbePool {
-  pub fn new(max_size: usize, max_age: Duration, r_remove: f32) -> Self {
+  pub fn new(max_size: usize, max_age: Duration, reuse_delta: f32, r_remove: f32) -> Self {
     assert!(max_size >= 1, "max_size must be >= 1");
     assert!(r_remove >= 0.0, "r_remove must be >= 0");
     Self {
       entries: Vec::with_capacity(max_size),
       max_size,
       max_age,
+      reuse_delta,
       b_reuse: 1.0,
       b_reuse_remainder: 0.0,
       r_remove,
@@ -94,14 +104,19 @@ impl ProbePool {
     }
   }
 
-  pub fn refresh_b_reuse(&mut self, num_replicas: usize, probe_rate: f64, delta: f32) {
+  pub fn refresh_b_reuse(&mut self, num_replicas: usize, probe_rate: f64) {
     self.b_reuse = calculate_b_reuse(
       self.max_size,
       num_replicas,
       probe_rate,
       self.r_remove,
-      delta,
+      self.reuse_delta,
     );
+  }
+
+  // Useful method for testing scenarios
+  pub fn set_b_reuse(&mut self, b_reuse: f32) {
+    self.b_reuse = b_reuse.max(1.0);
   }
 
   /// Adds a probe response. If a probe for the same replica already exists,
@@ -350,8 +365,8 @@ mod tests {
   }
 
   fn pool(max_size: usize, b_reuse: f32, r_remove: f32) -> ProbePool {
-    let mut p = ProbePool::new(max_size, Duration::from_millis(100), r_remove);
-    p.b_reuse = b_reuse.max(1.0);
+    let mut p = ProbePool::new(max_size, Duration::from_millis(100), 0.0, r_remove);
+    p.set_b_reuse(b_reuse);
     p
   }
 
