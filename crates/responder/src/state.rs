@@ -244,9 +244,17 @@ pub(crate) fn reset_rif_for_tests() {
   state().reset_rif_for_tests();
 }
 
+#[allow(dead_code)]
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  const STRESS_WRITERS: usize = 64;
+  const STRESS_READERS: usize = 64;
+  const STRESS_ITERS: u32 = 20_000;
+  const STRESS_RIF_SPAN: u32 = 512;
+  const STRESS_GROW_THREADS: usize = 16;
+  const STRESS_GROW_ITERS: u32 = 2_000;
 
   #[test]
   fn empty_store_yields_zero_latency() {
@@ -392,13 +400,6 @@ mod tests {
   use std::hash::{Hash, Hasher};
   use std::sync::mpsc;
   use std::thread;
-
-  const STRESS_WRITERS: usize = 64;
-  const STRESS_READERS: usize = 64;
-  const STRESS_ITERS: u32 = 20_000;
-  const STRESS_RIF_SPAN: u32 = 512;
-  const STRESS_GROW_THREADS: usize = 16;
-  const STRESS_GROW_ITERS: u32 = 2_000;
 
   fn lcg_next(seed: &mut u64) -> u32 {
     *seed = seed
@@ -633,7 +634,11 @@ mod tests {
     // Probe payload rif should reflect the current in-flight count.
     assert_eq!(p.rif, 0);
     // The recorded sample should be visible to probes and have non-zero latency.
-    assert!(p.latency_us >= 150, "expected latency >= 150us, got {}", p.latency_us);
+    assert!(
+      p.latency_us >= 150,
+      "expected latency >= 150us, got {}",
+      p.latency_us
+    );
   }
 
   #[test]

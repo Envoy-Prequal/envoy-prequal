@@ -4,7 +4,6 @@ mod state;
 
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use std::time::Instant;
-use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// Called once at module load. No initialization needed beyond Envoy's own setup.
 fn program_init() -> bool {
@@ -176,20 +175,15 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
   }
 }
 
-#[cfg(test)]
-pub(crate) static TEST_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
 
-#[cfg(test)]
-pub(crate) fn lock_tests() -> MutexGuard<'static, ()> {
-  TEST_MUTEX.get_or_init(|| Mutex::new(())).lock().unwrap()
-}
 
 #[cfg(test)]
 mod tests {
   use super::*;
   use envoy_proxy_dynamic_modules_rust_sdk::{EnvoyBuffer, MockEnvoyHttpFilter};
   use prequal_common::ProbePayload;
-  // Tests that touch global `state` are serialized via `crate::lock_tests()`.
+  use std::sync::{Mutex, MutexGuard, OnceLock};
+  // Tests that touch global `state` are serialized via `lock_tests()`.
 
   fn make_filter() -> ResponderFilter {
     ResponderFilter {
@@ -203,9 +197,17 @@ mod tests {
     }
   }
 
+  #[cfg(test)]
+  pub(crate) static TEST_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
+
+  #[cfg(test)]
+  pub(crate) fn lock_tests() -> MutexGuard<'static, ()> {
+    TEST_MUTEX.get_or_init(|| Mutex::new(())).lock().unwrap()
+  }
+
   #[test]
   fn probe_get_sends_payload() {
-    let _guard = crate::lock_tests();
+    let _guard = lock_tests();
     state::reset_rif_for_tests();
 
     let mut filter = make_filter();
@@ -251,7 +253,7 @@ mod tests {
 
   #[test]
   fn probe_wrong_method_returns_405() {
-    let _guard = crate::lock_tests();
+    let _guard = lock_tests();
     state::reset_rif_for_tests();
 
     let mut filter = make_filter();
@@ -285,7 +287,7 @@ mod tests {
 
   #[test]
   fn on_stream_complete_records_sample_and_metrics() {
-    let _guard = crate::lock_tests();
+    let _guard = lock_tests();
     state::reset_rif_for_tests();
 
     let mut filter = make_filter();
@@ -312,7 +314,7 @@ mod tests {
 
   #[test]
   fn drop_abandons_active_request() {
-    let _guard = crate::lock_tests();
+    let _guard = lock_tests();
     state::reset_rif_for_tests();
     state::on_job_arrival();
 
@@ -325,7 +327,7 @@ mod tests {
 
   #[test]
   fn drop_noop_when_not_started() {
-    let _guard = crate::lock_tests();
+    let _guard = lock_tests();
     state::reset_rif_for_tests();
     state::on_job_arrival();
 
@@ -339,7 +341,7 @@ mod tests {
 
   #[test]
   fn on_stream_complete_noops_for_probe() {
-    let _guard = crate::lock_tests();
+    let _guard = lock_tests();
     state::reset_rif_for_tests();
 
     let mut filter = make_filter();
@@ -354,9 +356,18 @@ mod tests {
         ":method" => Some(EnvoyBuffer::new(b"GET")),
         _ => None,
       });
-    envoy.expect_send_response().times(1).returning(|_, _, _, _| ());
-    envoy.expect_record_histogram_value().times(1).returning(|_, _| Ok(()));
-    envoy.expect_increment_counter().times(1).returning(|_, _| Ok(()));
+    envoy
+      .expect_send_response()
+      .times(1)
+      .returning(|_, _, _, _| ());
+    envoy
+      .expect_record_histogram_value()
+      .times(1)
+      .returning(|_, _| Ok(()));
+    envoy
+      .expect_increment_counter()
+      .times(1)
+      .returning(|_, _| Ok(()));
 
     let status = filter.on_request_headers(&mut envoy, false);
     assert_eq!(
@@ -376,7 +387,7 @@ mod tests {
 
   #[test]
   fn missing_path_is_treated_as_data_request() {
-    let _guard = crate::lock_tests();
+    let _guard = lock_tests();
     state::reset_rif_for_tests();
 
     let mut filter = make_filter();
@@ -388,7 +399,10 @@ mod tests {
       .times(1)
       .returning(|_| None);
     envoy.expect_set_gauge().times(2).returning(|_, _| Ok(()));
-    envoy.expect_increment_counter().times(1).returning(|_, _| Ok(()));
+    envoy
+      .expect_increment_counter()
+      .times(1)
+      .returning(|_, _| Ok(()));
 
     let status = filter.on_request_headers(&mut envoy, false);
     assert_eq!(
@@ -407,7 +421,7 @@ mod tests {
 
   #[test]
   fn probe_with_missing_method_returns_405() {
-    let _guard = crate::lock_tests();
+    let _guard = lock_tests();
     state::reset_rif_for_tests();
 
     let mut filter = make_filter();
@@ -439,4 +453,37 @@ mod tests {
   }
 
 
+
+  #[test]
+  fn responder_filter_config_new_http_filter_inherent_path() {
+    // Construct ResponderFilterConfig directly and exercise the trait impl's
+    // new_http_filter path without going through Envoy config plumbing.
+    let cfg = ResponderFilterConfig {
+      rif: EnvoyGaugeId(1),
+      probes: EnvoyCounterId(2),
+      samples: EnvoyCounterId(3),
+      probe_handle_us: EnvoyHistogramId(4),
+    };
+
+    let mut envoy = envoy_proxy_dynamic_modules_rust_sdk::MockEnvoyHttpFilter::default();
+    // Call the trait method explicitly for the mock Envoy filter type.
+    let mut filter =
+      <ResponderFilterConfig as envoy_proxy_dynamic_modules_rust_sdk::HttpFilterConfig<
+        envoy_proxy_dynamic_modules_rust_sdk::MockEnvoyHttpFilter,
+      >>::new_http_filter(&cfg, &mut envoy);
+
+    // Missing :path -> treated as data request -> Continue
+    envoy
+      .expect_get_request_header_value()
+      .times(1)
+      .returning(|_| None);
+    // The filter increments the RIF and updates the gauge on arrival.
+    envoy.expect_set_gauge().times(1).returning(|_, _| Ok(()));
+
+    let status = filter.on_request_headers(&mut envoy, false);
+    assert_eq!(
+      status,
+      abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue
+    );
+  }
 }
