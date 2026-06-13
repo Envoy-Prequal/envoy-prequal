@@ -91,6 +91,7 @@ impl ProbePool {
 
     e.uses_left = self.next_budget();
     self.entries.push(e);
+    recorder.record_push();
   }
 
   /// Records that the caller selected `replica_idx` to serve a query. Bumps
@@ -352,7 +353,7 @@ mod tests {
     expired_eviction_count: u64,
     used_eviction_count: u64,
     replica_removal_eviction_count: u64,
-    pool_size: Option<usize>,
+    pool_size: usize,
     boundary_index: Option<usize>,
     boundary_rif: Option<u32>,
   }
@@ -368,7 +369,7 @@ mod tests {
         expired_eviction_count: 0,
         used_eviction_count: 0,
         replica_removal_eviction_count: 0,
-        pool_size: None,
+        pool_size: 0,
         boundary_index: None,
         boundary_rif: None,
       }
@@ -403,9 +404,13 @@ mod tests {
     }
 
     fn record_partition(&mut self, pool_size: usize, boundary_index: usize, rif_threshold: u32) {
-      self.pool_size = Some(pool_size);
+      self.pool_size = pool_size;
       self.boundary_index = Some(boundary_index);
       self.boundary_rif = Some(rif_threshold);
+    }
+
+    fn record_push(&mut self) {
+      self.pool_size += 1;
     }
   }
 
