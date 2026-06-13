@@ -508,10 +508,11 @@ mod tests {
     assert_eq!(
       sorted(&gauges),
       [
+        "prequal_lb_evict_oldest_age",
         "prequal_lb_pool_size",
         "prequal_lb_pool_size_cold",
         "prequal_lb_pool_size_hot",
-        "prequal_lb_rif_limit_current",
+        "prequal_lb_rif_threshold"
       ]
     );
     assert_eq!(
