@@ -8,7 +8,7 @@ COPY worker_task.ts ./
 COPY work ./work
 RUN npm run build
 
-FROM envoyproxy/envoy:v1.38.0
+FROM envoyproxy/envoy:v1.38.2
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates tini \
  && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
