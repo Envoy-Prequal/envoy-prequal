@@ -16,3 +16,6 @@ serde_json.workspace = true
 parking_lot.workspace = true
 smallvec.workspace = true
 boxcar.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)'] }

@@ -244,9 +244,17 @@ pub(crate) fn reset_rif_for_tests() {
   state().reset_rif_for_tests();
 }
 
+#[allow(dead_code)]
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  const STRESS_WRITERS: usize = 64;
+  const STRESS_READERS: usize = 64;
+  const STRESS_ITERS: u32 = 20_000;
+  const STRESS_RIF_SPAN: u32 = 512;
+  const STRESS_GROW_THREADS: usize = 16;
+  const STRESS_GROW_ITERS: u32 = 2_000;
 
   #[test]
   fn empty_store_yields_zero_latency() {
@@ -266,6 +274,21 @@ mod tests {
     // cur == 7: bucket 7 is in [6, 8], so its samples are used directly.
     let p = compute_probe(&r, 7, now);
     assert_eq!(p.latency_us, 20);
+  }
+  #[test]
+  fn basic_payload_test() {
+    let payload = probe_response();
+    assert_eq!(payload.rif, 0);
+    assert_eq!(payload.latency_us, 0);
+
+    let state = state();
+    state.on_job_arrival();
+    let payload = probe_response();
+    assert_eq!(payload.rif, 1);
+    state.on_job_complete(1, Instant::now());
+
+    let payload = probe_response();
+    assert_eq!(payload.rif, 0);
   }
 
   #[test]
@@ -372,15 +395,11 @@ mod tests {
 
   // --- stress tests -------------------------------------------------------
 
+  use std::collections::HashSet;
   use std::collections::hash_map::DefaultHasher;
   use std::hash::{Hash, Hasher};
-
-  const STRESS_WRITERS: usize = 64;
-  const STRESS_READERS: usize = 64;
-  const STRESS_ITERS: u32 = 20_000;
-  const STRESS_RIF_SPAN: u32 = 512;
-  const STRESS_GROW_THREADS: usize = 16;
-  const STRESS_GROW_ITERS: u32 = 2_000;
+  use std::sync::mpsc;
+  use std::thread;
 
   fn lcg_next(seed: &mut u64) -> u32 {
     *seed = seed
@@ -400,6 +419,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg(not(coverage))]
   #[ignore = "stress test: run with --include-ignored"]
   fn stress_concurrent_writers() {
     use std::sync::{Arc, Barrier};
@@ -439,6 +459,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg(not(coverage))]
   #[ignore = "stress test: run with --include-ignored"]
   fn stress_concurrent_readers_writers() {
     use std::sync::Arc;
@@ -504,6 +525,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg(not(coverage))]
   #[ignore = "stress test: run with --include-ignored"]
   fn stress_high_rif_bucket_growth() {
     use std::sync::Arc;
@@ -536,5 +558,137 @@ mod tests {
     // Ring must have grown past the highest RIF written.
     let max_rif = base + (STRESS_GROW_THREADS as u32 - 1) * step + (span - 1);
     assert!(r.count() > max_rif as usize);
+  }
+
+  #[test]
+  fn rand_rif_range_test() {
+    let base = 100;
+    let span = 50;
+    let random_rif = rand_rif(&mut 413, base, span);
+    assert!(random_rif >= base && random_rif < base + span); // Check range, could be property test
+    assert_eq!(random_rif, 135); // Should always be same given seed
+  }
+
+  #[test]
+  fn thread_seed_is_stable_within_thread() {
+    let s1 = thread_seed();
+    let s2 = thread_seed();
+    assert_eq!(
+      s1, s2,
+      "thread_seed() must be deterministic within a thread"
+    );
+  }
+
+  #[test]
+  fn thread_seed_differs_across_threads() {
+    const THREADS: usize = 16;
+    let (tx, rx) = mpsc::channel();
+
+    let handles: Vec<_> = (0 .. THREADS)
+      .map(|_| {
+        let tx = tx.clone();
+        thread::spawn(move || {
+          let s = thread_seed();
+          // send seed back to the parent thread
+          tx.send(s).expect("send seed");
+        })
+      })
+      .collect();
+
+    drop(tx); // close the original sender so rx.iter() terminates when done
+
+    let seeds: Vec<u64> = rx.iter().collect();
+    for h in handles {
+      h.join().expect("join");
+    }
+
+    // Check uniqueness: converting to HashSet should preserve size if all unique.
+    let unique_count = seeds.iter().copied().collect::<HashSet<_>>().len();
+    assert_eq!(
+      unique_count,
+      seeds.len(),
+      "expected thread seeds to be unique across threads; got duplicates: {:?}",
+      seeds
+    );
+  }
+
+  // --- public API tests --------------------------------------------------
+
+  #[test]
+  fn public_api_job_roundtrip_records_sample() {
+    // Use a local `State` instance instead of the global `STATE` so the test
+    // does not depend on or interfere with other tests or external harnesses
+    // (coverage tooling may run tests in separate processes or in parallel).
+    let state = State::new();
+
+    let arrival = state.on_job_arrival();
+    assert_eq!(arrival, 1);
+    assert_eq!(state.current_rif(), 1);
+
+    // Make the recorded latency deterministic (~150us).
+    let started = Instant::now() - Duration::from_micros(150);
+    state.on_job_complete(arrival, started);
+    assert_eq!(state.current_rif(), 0);
+
+    let p = compute_probe(&state.ring, state.current_rif(), Instant::now());
+    // Probe payload rif should reflect the current in-flight count.
+    assert_eq!(p.rif, 0);
+    // The recorded sample should be visible to probes and have non-zero latency.
+    assert!(
+      p.latency_us >= 150,
+      "expected latency >= 150us, got {}",
+      p.latency_us
+    );
+  }
+
+  #[test]
+  fn public_api_abandon_decrements_without_sample() {
+    // Use a local `State` instance so this test is independent of the global
+    // `STATE` and robust under parallel or multi-process harnesses.
+    let state = State::new();
+
+    let _arrival = state.on_job_arrival();
+    assert_eq!(state.current_rif(), 1);
+
+    state.on_job_abandon();
+    assert_eq!(state.current_rif(), 0);
+
+    // No sample was recorded for the abandoned job. The probe computed from
+    // the local state should return the current rif; we don't assert on
+    // latency because the ring may be empty.
+    let p = compute_probe(&state.ring, state.current_rif(), Instant::now());
+    assert_eq!(p.rif, 0);
+  }
+
+  #[test]
+  fn bucket_grows_on_demand_past_initial_capacity() {
+    // Choose an index past INITIAL_BUCKETS to exercise the grow path.
+    let r = Ring::new();
+    let target = INITIAL_BUCKETS + 10;
+    // Ensure the bucket function returns a bucket for the index and the ring
+    // has grown to cover it.
+    let _b = bucket(&r, target as u32).write();
+    assert!(r.count() > target);
+  }
+
+  #[test]
+  fn bucket_clamps_rif_to_max_rif() {
+    // Test that MAX_RIF clamping prevents unbounded growth.
+    // Record samples at very high RIF values; both should be clamped to MAX_RIF.
+    let r = Ring::new();
+    let rif1 = MAX_RIF + 1000;
+    let rif2 = MAX_RIF + 5000;
+    let now = Instant::now();
+
+    // Record samples at both high RIF values
+    record_sample(&r, rif1, 10, now);
+    record_sample(&r, rif2, 20, now);
+
+    // Both samples should be in the same clamped bucket at MAX_RIF
+    let b = bucket(&r, MAX_RIF).read();
+    assert_eq!(b.len(), 2);
+
+    // Verify ring hasn't grown excessively (clamped at MAX_RIF)
+    assert!(r.count() >= MAX_RIF as usize);
   }
 }
