@@ -61,12 +61,12 @@ impl LoadBalancerConfig for PrequalLbConfig {
       .lock()
       .unwrap()
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), probe_rate);
-    
+
     Box::new(PrequalLoadBalancer {
       probe_pool: self.probe_pool.clone(),
       rif_distribution: self.rif_distribution.clone(),
       prober_state: ProberState::new(),
-      probe_rate: probe_rate,
+      probe_rate,
     })
   }
 }
