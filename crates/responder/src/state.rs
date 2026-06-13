@@ -418,6 +418,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg(not(coverage))]
   #[ignore = "stress test: run with --include-ignored"]
   fn stress_concurrent_writers() {
     use std::sync::{Arc, Barrier};
@@ -457,6 +458,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg(not(coverage))]
   #[ignore = "stress test: run with --include-ignored"]
   fn stress_concurrent_readers_writers() {
     use std::sync::Arc;
@@ -522,6 +524,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg(not(coverage))]
   #[ignore = "stress test: run with --include-ignored"]
   fn stress_high_rif_bucket_growth() {
     use std::sync::Arc;

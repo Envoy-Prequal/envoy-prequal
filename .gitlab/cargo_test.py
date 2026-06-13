@@ -49,6 +49,7 @@ def run_coverage():
     try:
         run(
             [
+                "RUSTFLAGS=\"--cfg coverage\""
                 "cargo",
                 "llvm-cov",
                 "--workspace",
