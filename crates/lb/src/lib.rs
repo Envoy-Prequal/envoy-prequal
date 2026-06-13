@@ -32,7 +32,6 @@ fn new_lb_config(
   let stats = LbStats::register(&*envoy_lb_config)?;
 
   Some(Box::new(PrequalLbConfig {
-    envoy_lb_config,
     probe_pool: Arc::new(Mutex::new(ProbePool::new(
       lb_config.effective_pool_size(),
       Duration::from_millis(lb_config.effective_max_age_ms()),
@@ -44,45 +43,37 @@ fn new_lb_config(
       lb_config.effective_q_rif(),
     ))),
     lb_config,
-    lb_stats: stats,
-    recorder_commit_lock: Arc::new(Mutex::new(())),
+    recorder: Arc::new(Mutex::new(Recorder::new(envoy_lb_config, stats))),
   }))
 }
 
 declare_load_balancer_init_functions!(program_init, new_lb_config);
 
 struct PrequalLbConfig {
-  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   lb_config: LbConfig,
-  lb_stats: Arc<LbStats>,
-  recorder_commit_lock: Arc<Mutex<()>>,
+  recorder: Arc<Mutex<Recorder>>,
 }
 
 impl LoadBalancerConfig for PrequalLbConfig {
   fn new_load_balancer(&self, _envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
     Box::new(PrequalLoadBalancer {
-      envoy_lb_config: self.envoy_lb_config.clone(),
       probe_pool: self.probe_pool.clone(),
       rif_distribution: self.rif_distribution.clone(),
       prober_state: ProberState::new(),
       probe_rate: self.lb_config.effective_probe_rate(),
-      recorder: Arc::new(Mutex::new(Recorder::new(self.lb_stats.clone()))),
-      envoy_lb_config_lock: self.recorder_commit_lock.clone(),
+      recorder: self.recorder.clone(),
     })
   }
 }
 
 struct PrequalLoadBalancer {
-  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober_state: ProberState,
   probe_rate: f64,
   recorder: Arc<Mutex<Recorder>>,
-  // This will have to get refactored later, scheduling maybe?
-  envoy_lb_config_lock: Arc<Mutex<()>>,
 }
 
 fn backup_selection(healthy_host_count: usize, recorder: &mut Recorder) -> u32 {
@@ -129,13 +120,7 @@ impl LoadBalancer for PrequalLoadBalancer {
     drop(pool);
 
     // Commit done before, so that this call is included in the measured time
-    let lock = self
-      .envoy_lb_config_lock
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner);
-    rec.commit_recorded(self.envoy_lb_config.as_ref(), envoy_lb);
-    drop(lock);
-
+    rec.commit_recorded(envoy_lb);
     rec.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
 
     Some(HostSelection::at_default_priority(selected_index))

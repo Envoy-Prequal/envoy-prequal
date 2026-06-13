@@ -135,26 +135,29 @@ pub trait ProbeRecorder: PoolRecorder {
 }
 
 fn handle_metric_result(
-    result: Result<(), envoy_dynamic_module_type_metrics_result>,
-    metric_id: usize,
-    kind: &str,
-  ) -> bool {
-    match result.err().unwrap_or(envoy_dynamic_module_type_metrics_result::Success) {
-      envoy_dynamic_module_type_metrics_result::Success => true,
-      envoy_dynamic_module_type_metrics_result::Frozen => {
-        envoy_log_warn!("Cannot update {kind} {metric_id} because it is frozen");
-        false
-      },
-      envoy_dynamic_module_type_metrics_result::MetricNotFound => {
-        envoy_log_warn!("Cannot update {kind} {metric_id} because it was not found");
-        false
-      },
-      envoy_dynamic_module_type_metrics_result::InvalidLabels => {
-        envoy_log_warn!("Cannot update {kind} {metric_id} because of invalid labels");
-        false
-      },
-    }
+  result: Result<(), envoy_dynamic_module_type_metrics_result>,
+  metric_id: usize,
+  kind: &str,
+) -> bool {
+  match result
+    .err()
+    .unwrap_or(envoy_dynamic_module_type_metrics_result::Success)
+  {
+    envoy_dynamic_module_type_metrics_result::Success => true,
+    envoy_dynamic_module_type_metrics_result::Frozen => {
+      envoy_log_warn!("Cannot update {kind} {metric_id} because it is frozen");
+      false
+    },
+    envoy_dynamic_module_type_metrics_result::MetricNotFound => {
+      envoy_log_warn!("Cannot update {kind} {metric_id} because it was not found");
+      false
+    },
+    envoy_dynamic_module_type_metrics_result::InvalidLabels => {
+      envoy_log_warn!("Cannot update {kind} {metric_id} because of invalid labels");
+      false
+    },
   }
+}
 
 fn inc(envoy_lb_config: &dyn EnvoyLbConfig, counter: EnvoyCounterId, n: &mut u64) {
   let result = envoy_lb_config.increment_counter(counter, *n);
@@ -188,6 +191,7 @@ fn hist(envoy_lb_config: &dyn EnvoyLbConfig, hist: EnvoyHistogramId, samples: &m
 }
 
 pub struct Recorder {
+  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   lb_stats: Arc<LbStats>,
 
   // Probe stats
@@ -292,8 +296,9 @@ impl ProbeRecorder for Recorder {
 }
 
 impl Recorder {
-  pub fn new(lb_stats: Arc<LbStats>) -> Self {
+  pub fn new(envoy_lb_config: Arc<dyn EnvoyLbConfig>, lb_stats: Arc<LbStats>) -> Self {
     Self {
+      envoy_lb_config,
       lb_stats,
 
       // Probe stats
@@ -342,14 +347,10 @@ impl Recorder {
     self.choose_host_latency_us.push(choose_host_latency_us);
   }
 
-  pub fn commit_recorded(
-    &mut self,
-    envoy_lb_config: &dyn EnvoyLbConfig,
-    envoy_lb: &dyn EnvoyLoadBalancer,
-  ) {
+  pub fn commit_recorded(&mut self, envoy_lb: &dyn EnvoyLoadBalancer) {
     // Shorter names
-    let cfg = envoy_lb_config;
-    let stat = &self.lb_stats;
+    let cfg = self.envoy_lb_config.as_ref();
+    let stat = self.lb_stats.as_ref();
 
     let addresses = (0 .. self
       .ok
