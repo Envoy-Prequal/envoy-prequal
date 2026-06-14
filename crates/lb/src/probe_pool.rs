@@ -64,7 +64,7 @@ fn calculate_b_reuse(
   if denominator <= 0.01 {
     envoy_log_warn!(
       "Calculated b_reuse is very big or infinite, decrease r_remove, increase probe rate, reduce \
-      pool size, or increase num_replicas if this is unintended."
+       pool size, or increase num_replicas if this is unintended."
     );
     return f32::MAX;
   }
