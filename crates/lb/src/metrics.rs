@@ -193,7 +193,6 @@ fn hist(envoy_lb_config: &dyn EnvoyLbConfig, hist: EnvoyHistogramId, samples: &m
 
 pub struct Recorder {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
-  lb_stats: Arc<LbStats>,
 
   // Probe stats
   pub sent: u64,
@@ -244,7 +243,7 @@ impl PoolRecorder for Recorder {
   fn record_oldest_eviction(&mut self, oldest_age: u64) {
     self.oldest += 1;
     self.oldest_age = oldest_age;
-    self.size -= 1;
+    self.size = self.size.saturating_sub(1);
   }
 
   fn record_worst_eviction(&mut self, hcl_classification: HclClassification) {
@@ -253,22 +252,22 @@ impl PoolRecorder for Recorder {
       HclClassification::Hot => self.worst_hot += 1,
       HclClassification::Cold => self.worst_cold += 1,
     }
-    self.size -= 1;
+    self.size = self.size.saturating_sub(1);
   }
 
   fn record_expired_eviction(&mut self, count: u64) {
     self.expired += count;
-    self.size -= count;
+    self.size = self.size.saturating_sub(count);
   }
 
   fn record_used_eviction(&mut self) {
     self.used += 1;
-    self.size -= 1;
+    self.size = self.size.saturating_sub(1);
   }
 
   fn record_replica_removal_eviction(&mut self) {
     self.replica_removal += 1;
-    self.size -= 1;
+    self.size = self.size.saturating_sub(1);
   }
 
   fn record_partition(&mut self, pool_size: usize, boundary_index: usize, rif_threshold: u32) {
@@ -306,10 +305,9 @@ impl ProbeRecorder for Recorder {
 }
 
 impl Recorder {
-  pub fn new(envoy_lb_config: Arc<dyn EnvoyLbConfig>, lb_stats: Arc<LbStats>) -> Self {
+  pub fn new(envoy_lb_config: Arc<dyn EnvoyLbConfig>) -> Self {
     Self {
       envoy_lb_config,
-      lb_stats,
 
       // Probe stats
       sent: 0,
@@ -346,6 +344,7 @@ impl Recorder {
 
   /// Records a uniform-random fallback selection.
   pub fn record_random_fallback(&mut self, selected: u32) {
+    self.random_fallback += 1;
     if selected as usize >= self.selected.len() {
       self.selected.resize(selected as usize + 1, 0);
     }
@@ -357,11 +356,14 @@ impl Recorder {
     self.choose_host_latency_us.push(choose_host_latency_us);
   }
 
-  pub fn commit_recorded(&mut self, envoy_lb: &dyn EnvoyLoadBalancer) {
+  pub fn commit_recorded(&mut self, envoy_lb: &dyn EnvoyLoadBalancer, lb_stats: &Arc<LbStats>) {
     // Shorter names
     let cfg = self.envoy_lb_config.as_ref();
-    let stat = self.lb_stats.as_ref();
+    let stat = lb_stats.as_ref();
 
+    // Note these addresses might be wrong since the replica indices are not stable, and might've
+    // rotated by now. However this is also how the pool operates, and fixing it costs too much
+    // performance, so this is best-effort basis moment
     let addresses = (0 .. self
       .ok
       .len()
@@ -519,7 +521,7 @@ mod tests {
       sorted(&hists),
       [
         "prequal_lb_choose_host_latency_us",
-        "prequal_lb_probe_latency_us"
+        "prequal_lb_probe_rtt_us"
       ]
     );
   }

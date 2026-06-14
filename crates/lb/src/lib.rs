@@ -31,7 +31,7 @@ fn new_lb_config(
   // (no registered descriptor), so _config is always empty in practice. The
   // LB reads its config from an out-of-band file instead.
   let lb_config = config::load();
-  let stats = LbStats::register(&*envoy_lb_config)?;
+  let lb_stats = LbStats::register(&*envoy_lb_config);
 
   Some(Box::new(PrequalLbConfig {
     probe_pool: Arc::new(Mutex::new(ProbePool::new(
@@ -45,7 +45,8 @@ fn new_lb_config(
       lb_config.effective_q_rif(),
     ))),
     lb_config,
-    recorder: Arc::new(Mutex::new(Recorder::new(envoy_lb_config, stats))),
+    lb_stats,
+    recorder: Arc::new(Mutex::new(Recorder::new(envoy_lb_config))),
   }))
 }
 
@@ -55,6 +56,7 @@ struct PrequalLbConfig {
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   lb_config: LbConfig,
+  lb_stats: Option<Arc<LbStats>>,
   recorder: Arc<Mutex<Recorder>>,
 }
 
@@ -72,6 +74,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
       rif_distribution: self.rif_distribution.clone(),
       prober_state: ProberState::new(),
       probe_rate,
+      lb_stats: self.lb_stats.clone(),
       recorder: self.recorder.clone(),
     })
   }
@@ -82,6 +85,7 @@ struct PrequalLoadBalancer {
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober_state: ProberState,
   probe_rate: f64,
+  lb_stats: Option<Arc<LbStats>>,
   recorder: Arc<Mutex<Recorder>>,
 }
 
@@ -129,7 +133,9 @@ impl LoadBalancer for PrequalLoadBalancer {
     drop(pool);
 
     // Commit done before, so that this call is included in the measured time
-    rec.commit_recorded(envoy_lb);
+    if let Some(stats) = &self.lb_stats {
+      rec.commit_recorded(envoy_lb, &stats);
+    }
     rec.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
 
     Some(HostSelection::at_default_priority(selected_index))

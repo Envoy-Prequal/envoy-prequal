@@ -168,7 +168,7 @@ async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
   let payload: ProbePayload = response.json().await?;
 
   let t1 = Instant::now();
-  let rtt_us = t0.duration_since(t1).as_micros() as u64;
+  let rtt_us = t1.duration_since(t0).as_micros() as u64;
   Ok(ProbeResult {
     rif: payload.rif as usize,
     latency_us: payload.latency_us,
