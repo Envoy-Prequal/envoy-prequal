@@ -5,11 +5,12 @@ use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
 use h2::RecvStream;
 use h2::client::SendRequest;
 use http::{HeaderMap, Method, Request, StatusCode};
+use parking_lot::Mutex;
 use prequal_common::{ProbePayload, parse_load_header};
 use rand::rngs::ThreadRng;
 use rand::seq::index::sample;
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
@@ -36,43 +37,33 @@ static CONN_POOL: LazyLock<Mutex<HashMap<String, SendRequest<Bytes>>>> =
   LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Builds a gRPC-framed `HealthCheckRequest { service }` without a proto library.
-/// The `service` length is LEB128 varint-encoded, so any cluster-name length works.
+///
+/// gRPC frame: 1-byte compression flag + 4-byte big-endian length + protobuf body.
+/// Body: tag 0x0A (field 1, wire type 2) + LEB128 varint(`service` length) + bytes,
+/// so any cluster-name length works. Built in one allocation; the gRPC length is
+/// backfilled once the body size is known.
 fn build_health_check_frame(service: &str) -> Vec<u8> {
   let svc = service.as_bytes();
 
-  // Protobuf: tag 0x0A = ((field cnt << 3) | (wire type)) = ((1 << 3) | (2)), varint length, string
-  // bytes.
-  let mut proto = Vec::with_capacity(2 + svc.len());
-  proto.push(0x0A);
-  encode_varint(svc.len() as u64, &mut proto);
-  proto.extend_from_slice(svc);
+  // 1 flag + 4 length + 1 tag + ≤5 varint bytes + body, so any name fits one alloc.
+  let mut frame = Vec::with_capacity(11 + svc.len());
+  frame.extend_from_slice(&[0x00, 0, 0, 0, 0, 0x0A]); // flag, length placeholder, tag
 
-  // gRPC frame: 1-byte compression flag + 4-byte Big-endian length + protobuf.
-  let mut frame = Vec::with_capacity(5 + proto.len());
-  frame.push(0x00);
-  frame.extend_from_slice(&(proto.len() as u32).to_be_bytes());
-  frame.extend_from_slice(&proto);
-  frame
-}
-
-/// Appends `value` to `out` as a protobuf LEB128 varint.
-///
-/// Emits 7 bits per byte, LSB first. High bit (`0x80`) set on all bytes except
-/// the last. Required by protobuf spec for all integer and length fields — parser
-/// always expects varint, so fixed-width encoding would corrupt messages with
-/// field lengths ≥ 128.
-fn encode_varint(mut value: u64, out: &mut Vec<u8>) {
+  // LEB128 varint: 7 bits per byte, LSB first, high bit (0x80) means "more follow".
+  let mut len = svc.len() as u64;
   loop {
-    let mut byte = (value & 0x7f) as u8;
-    value >>= 7;
-    if value != 0 {
-      byte |= 0x80;
-    }
-    out.push(byte);
-    if value == 0 {
+    let byte = (len & 0x7f) as u8;
+    len >>= 7;
+    frame.push(if len == 0 { byte } else { byte | 0x80 });
+    if len == 0 {
       break;
     }
   }
+
+  frame.extend_from_slice(svc);
+  let body_len = (frame.len() - 5) as u32;
+  frame[1 .. 5].copy_from_slice(&body_len.to_be_bytes());
+  frame
 }
 
 /// Keeps track of the per-thread state for the prober
@@ -191,7 +182,8 @@ async fn send_probes_and_update_pool(
     probes.spawn(async move { send_probe(&replica, &service, body).await });
   }
 
-  let mut entries_to_add = Vec::new();
+  // At most one entry per spawned probe; size up front to skip the regrowth churn.
+  let mut entries_to_add = Vec::with_capacity(probes.len());
 
   while let Some(result) = probes.join_next().await {
     if let Ok(Ok(probe_result)) = result {
@@ -209,14 +201,16 @@ async fn send_probes_and_update_pool(
     return;
   }
 
-  // Each lock is taken once per batch and dropped before the next is taken;
-  // a poisoned lock skips that sink without losing the other.
-  if let Ok(mut distribution) = rif_distribution.lock() {
+  // Each lock is taken once per batch; the explicit scopes drop the distribution
+  // guard before the pool guard is taken, so the two sinks never block together.
+  {
+    let mut distribution = rif_distribution.lock();
     for entry in &entries_to_add {
       distribution.push(entry.rif);
     }
   }
-  if let Ok(mut pool) = probe_pool.lock() {
+  {
+    let mut pool = probe_pool.lock();
     for entry in entries_to_add {
       pool.push(entry);
     }
@@ -320,7 +314,7 @@ async fn ready_sender(address: &str) -> Result<SendRequest<Bytes>, ProbeError> {
 /// Fast path: returns the pooled sender for `address` if it is still alive.
 /// A dead connection is evicted so the caller's dial replaces it.
 async fn get_pooled_sender(address: &str) -> Option<SendRequest<Bytes>> {
-  let sender = CONN_POOL.lock().ok()?.get(address).cloned()?;
+  let sender = CONN_POOL.lock().get(address).cloned()?;
   match sender.ready().await {
     Ok(ready) => Some(ready),
     Err(_) => {
@@ -346,17 +340,13 @@ async fn get_dial_sender(address: &str) -> Result<SendRequest<Bytes>, ProbeError
   });
 
   // Cache a clone for the next probe to this host, then ready ours to send.
-  if let Ok(mut pool) = CONN_POOL.lock() {
-    pool.insert(address.to_string(), sender.clone());
-  }
+  CONN_POOL.lock().insert(address.to_string(), sender.clone());
   Ok(sender.ready().await?)
 }
 
 /// Drops the pooled connection for `address`, forcing the next probe to redial.
 fn evict_connection(address: &str) {
-  if let Ok(mut pool) = CONN_POOL.lock() {
-    pool.remove(address);
-  }
+  CONN_POOL.lock().remove(address);
 }
 
 /// Builds the gRPC `Health/Check` request headers for one probe.

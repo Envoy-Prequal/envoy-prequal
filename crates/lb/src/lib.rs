@@ -11,8 +11,9 @@ use crate::probe_pool::ProbePool;
 use crate::prober::ProberState;
 use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
+use parking_lot::Mutex;
 use rand::RngExt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn program_init() -> bool {
@@ -85,18 +86,16 @@ impl LoadBalancer for PrequalLoadBalancer {
       self.rif_distribution.clone(),
     );
 
-    // Poisoned locks (a panic on another worker) = fallback to random selection.
-    // The distribution lock is dropped before the pool lock is taken.
-    let rif_threshold = self
-      .rif_distribution
-      .lock()
-      .map(|distribution| distribution.get_rif_threshold())
-      .ok();
-    let selected = match (self.probe_pool.lock(), rif_threshold) {
-      (Ok(mut pool), Some(threshold)) if pool.len() >= 2 => {
-        pool.select_replica(Instant::now(), threshold)
-      },
-      _ => None,
+    // The distribution lock is dropped before the pool lock is taken. Too few
+    // probes pooled (< 2) = fallback to random selection.
+    let rif_threshold = self.rif_distribution.lock().get_rif_threshold();
+    let selected = {
+      let mut pool = self.probe_pool.lock();
+      if pool.len() >= 2 {
+        pool.select_replica(Instant::now(), rif_threshold)
+      } else {
+        None
+      }
     };
 
     // Probes carry the host index from probe time; cluster may have shrunk since

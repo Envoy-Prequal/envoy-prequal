@@ -12,6 +12,7 @@ path = "src/lib.rs"
 envoy-proxy-dynamic-modules-rust-sdk.workspace = true
 tokio.workspace = true
 rand.workspace = true
+parking_lot.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 statrs.workspace = true
