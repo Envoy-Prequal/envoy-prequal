@@ -1,4 +1,5 @@
 use crate::metrics::PoolRecorder;
+use envoy_proxy_dynamic_modules_rust_sdk::envoy_log_warn;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,11 +36,44 @@ enum EvictionRule {
   Worst,
 }
 
+
+/// Probe reuse budget from Prequal §4 (arXiv:2312.10172):
+///
+/// `b_reuse = max(1, (1 + reuse_delta) / ((1 - pool_size / num_replicas) * probe_rate - r_remove))`
+///
+/// `reuse_delta > 0` governs the net rate at which probes accumulate in the pool,
+/// `probe_rate` is the probing rate per query (r_probe in the paper), and
+/// `r_remove` is the configured per-query removal rate. Degenerate inputs
+/// (zero replicas, zero probe rate, or a non-positive denominator) produce
+/// non-finite intermediate values that `f64::max` resolves back to the 1.0
+/// floor.
+fn calculate_b_reuse(
+  pool_size: usize,
+  num_replicas: usize,
+  probe_rate: f64,
+  r_remove: f32,
+  reuse_delta: f32,
+) -> f32 {
+  let denominator = (1.0 - pool_size as f64 / num_replicas as f64) * probe_rate - r_remove as f64;
+  if denominator <= 0.01 {
+    envoy_log_warn!(
+      "Calculated b_reuse is very big or infinite, decrease r_remove, increase probe rate, reduce \
+       pool size, or increase num_replicas if this is unintended."
+    );
+    return f32::MAX;
+  }
+  let b_reuse = (1.0 + reuse_delta as f64) / denominator;
+  // Clamp to f32::MAX so it can never return infinity, which would corrupts next_budget.
+  b_reuse.max(1.0).min(f32::MAX as f64) as f32
+}
+
+
 // Pool of probe responses used by the replica selector.
 pub struct ProbePool {
   entries: Vec<ProbeEntry>,
   max_size: usize,
   max_age: Duration,
+  reuse_delta: f32,
   b_reuse: f32,
   b_reuse_remainder: f32,
   r_remove: f32,
@@ -49,21 +83,36 @@ pub struct ProbePool {
 }
 
 impl ProbePool {
-  pub fn new(max_size: usize, max_age: Duration, b_reuse: f32, r_remove: f32) -> Self {
+  pub fn new(max_size: usize, max_age: Duration, reuse_delta: f32, r_remove: f32) -> Self {
     assert!(max_size >= 1, "max_size must be >= 1");
     assert!(r_remove >= 0.0, "r_remove must be >= 0");
-    let b_reuse = b_reuse.max(1.0);
     Self {
       entries: Vec::with_capacity(max_size),
       max_size,
       max_age,
-      b_reuse,
+      reuse_delta,
+      b_reuse: 1.0,
       b_reuse_remainder: 0.0,
       r_remove,
       r_remove_remainder: 0.0,
       next_eviction_rule: EvictionRule::Oldest,
       lower_bound_received_at: Instant::now(),
     }
+  }
+
+  pub fn refresh_b_reuse(&mut self, num_replicas: usize, probe_rate: f64) {
+    self.b_reuse = calculate_b_reuse(
+      self.max_size,
+      num_replicas,
+      probe_rate,
+      self.r_remove,
+      self.reuse_delta,
+    );
+  }
+
+  // Useful method for testing scenarios
+  pub fn set_b_reuse(&mut self, b_reuse: f32) {
+    self.b_reuse = b_reuse.max(1.0);
   }
 
   /// Adds a probe response. If a probe for the same replica already exists,
@@ -415,7 +464,9 @@ mod tests {
   }
 
   fn pool(max_size: usize, b_reuse: f32, r_remove: f32) -> ProbePool {
-    ProbePool::new(max_size, Duration::from_millis(100), b_reuse, r_remove)
+    let mut p = ProbePool::new(max_size, Duration::from_millis(100), 0.0, r_remove);
+    p.set_b_reuse(b_reuse);
+    p
   }
 
   #[test]
@@ -491,7 +542,7 @@ mod tests {
   #[test]
   fn b_reuse_below_one_clamps_to_one() {
     let mut rec = MockPoolRecorder::new();
-    let mut p = pool(4, 0.3, 0.0); // would panic without clamp
+    let mut p = pool(4, 0.3, 0.0); // pool() clamps this to 1.0
     p.push(ProbeEntry::new(1, 0, 0, Instant::now()), &mut rec);
     p.mark_used(0, &mut rec);
     assert!(p.is_empty()); // budget = 1, evicts on first use
@@ -594,6 +645,28 @@ mod tests {
   }
 
   #[test]
+  fn basic_hcl_hot_only_hot_test() {
+    let mut rec = MockPoolRecorder::new();
+    let mut p = pool(4, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(ProbeEntry::new(0, 100, 20, t), &mut rec);
+    p.push(ProbeEntry::new(1, 50, 20, t), &mut rec);
+    let selected = p.select_by_hcl(0, &mut rec).unwrap();
+    assert_eq!(1, p.entries[selected.0].replica_idx);
+  }
+
+  #[test]
+  fn basic_hcl_hot_inverse_test() {
+    let mut rec = MockPoolRecorder::new();
+    let mut p = pool(4, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(ProbeEntry::new(0, 100, 20, t), &mut rec);
+    p.push(ProbeEntry::new(1, 50, 20, t), &mut rec);
+    let selected = p.select_by_inverse_hcl(40, &mut rec).unwrap();
+    assert_eq!(0, p.entries[selected.0].replica_idx);
+  }
+
+  #[test]
   fn basic_hcl_cold_test() {
     let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 1.0, 0.0);
@@ -602,5 +675,114 @@ mod tests {
     p.push(ProbeEntry::new(1, 50, 20, t), &mut rec);
     let selected = p.select_by_hcl(100, &mut rec).unwrap();
     assert_eq!(0, p.entries[selected.0].replica_idx);
+  }
+
+  #[test]
+  fn basic_hcl_cold_test_inverse() {
+    let mut rec = MockPoolRecorder::new();
+    let mut p = pool(4, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(ProbeEntry::new(0, 100, 5, t), &mut rec);
+    p.push(ProbeEntry::new(1, 50, 20, t), &mut rec);
+    let selected = p.select_by_inverse_hcl(100, &mut rec).unwrap();
+    assert_eq!(1, p.entries[selected.0].replica_idx);
+  }
+
+  #[test]
+  fn accurate_q_rif_hot_cold_test() {
+    let mut rec = MockPoolRecorder::new();
+    let mut p = pool(10, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(ProbeEntry::new(0, 10, 20, t), &mut rec);
+    p.push(ProbeEntry::new(1, 30, 20, t), &mut rec);
+    p.push(ProbeEntry::new(2, 50, 19, t), &mut rec);
+    p.push(ProbeEntry::new(3, 70, 1, t), &mut rec);
+    p.push(ProbeEntry::new(4, 90, 1, t), &mut rec);
+
+    let boundary = p.partition_cold_hot(60, &mut rec);
+    assert_eq!(boundary, 3);
+
+    let cold_replicas: Vec<u32> = p.entries[.. boundary]
+      .iter()
+      .map(|e| e.replica_idx)
+      .collect();
+    let hot_replicas: Vec<u32> = p.entries[boundary ..]
+      .iter()
+      .map(|e| e.replica_idx)
+      .collect();
+    assert_eq!(cold_replicas, vec![0, 1, 2]);
+    assert_eq!(hot_replicas, vec![3, 4]);
+  }
+
+  #[test]
+  fn empty_pool_hcl_test() {
+    let mut rec = MockPoolRecorder::new();
+    let mut p = pool(4, 1.0, 0.0);
+    assert_eq!(p.partition_cold_hot(60, &mut rec), 0);
+    assert!(p.select_by_hcl(60, &mut rec).is_none());
+    assert!(p.select_by_inverse_hcl(60, &mut rec).is_none());
+  }
+
+  #[test]
+  fn replica_remove_test() {
+    let mut rec = MockPoolRecorder::new();
+    let mut p = pool(4, 1.0, 0.0); // max_age = 100ms
+    let t = Instant::now();
+    p.push(ProbeEntry::new(0, 100, 20, t), &mut rec);
+    p.push(ProbeEntry::new(1, 50, 20, t), &mut rec);
+    let selected = p.select_by_hcl(40, &mut rec).unwrap();
+    assert_eq!(1, p.entries[selected.0].replica_idx);
+    p.remove_replica(1, &mut rec);
+    let selected = p.select_by_hcl(40, &mut rec).unwrap();
+    assert_eq!(0, p.entries[selected.0].replica_idx);
+
+    p.remove_replica(99, &mut rec); // remove non-existent
+  }
+  #[test]
+  fn empty_pool_remove_test() {
+    let mut rec = MockPoolRecorder::new();
+    let mut p = pool(4, 1.0, 0.0); // max_age = 100ms
+    p.remove_worst_hcl(60, &mut rec); // Does not throw/panic
+  }
+
+  #[test]
+  fn remove_oldest_empty_test() {
+    let mut rec = MockPoolRecorder::new();
+    let mut p = pool(4, 1.0, 0.0);
+    p.remove_oldest(&mut rec);
+  }
+
+  #[test]
+  fn hot_entry_never_picked_if_cold_available_test() {
+    let mut rec = MockPoolRecorder::new();
+    let mut p = pool(4, 100.0, 0.0);
+    let t = Instant::now();
+    p.push(ProbeEntry::new(1, 0, 1000, t), &mut rec);
+    p.push(ProbeEntry::new(2, 100, 10, t), &mut rec);
+
+    assert_eq!(p.select_replica(t, 50, &mut rec), Some(1));
+  }
+
+  #[test]
+  fn remove_oldest_test() {
+    let mut rec = MockPoolRecorder::new();
+    let mut p = pool(10, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(ProbeEntry::new(0, 10, 20, t), &mut rec);
+    p.push(ProbeEntry::new(1, 90, 1, t), &mut rec);
+
+    let boundary = p.partition_cold_hot(60, &mut rec);
+    p.remove_oldest(&mut rec);
+
+    let cold_replicas: Vec<u32> = p.entries[.. boundary]
+      .iter()
+      .map(|e| e.replica_idx)
+      .collect();
+    let hot_replicas: Vec<u32> = p.entries[boundary ..]
+      .iter()
+      .map(|e| e.replica_idx)
+      .collect();
+    assert_eq!(cold_replicas, vec![1]);
+    assert!(hot_replicas.is_empty());
   }
 }
