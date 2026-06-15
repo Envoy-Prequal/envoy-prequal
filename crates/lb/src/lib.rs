@@ -8,7 +8,7 @@ mod rif_distribution;
 
 use crate::config::PrequalLbConfig as LbConfig;
 use crate::probe_pool::ProbePool;
-use crate::prober::ProberState;
+use crate::prober::Prober;
 use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use rand::RngExt;
@@ -56,9 +56,12 @@ impl LoadBalancerConfig for PrequalLbConfig {
     Box::new(PrequalLoadBalancer {
       probe_pool: self.probe_pool.clone(),
       rif_distribution: self.rif_distribution.clone(),
-      prober_state: ProberState::new(),
-      probe_rate: self.lb_config.effective_probe_rate(),
-      sync_probing: self.lb_config.effective_sync_probing(),
+      prober: Prober::new(
+        self.lb_config.effective_probe_rate(),
+        self.lb_config.effective_sync_probing(),
+        self.probe_pool.clone(),
+        self.rif_distribution.clone(),
+      ),
     })
   }
 }
@@ -66,9 +69,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
 struct PrequalLoadBalancer {
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
-  prober_state: ProberState,
-  probe_rate: f64,
-  sync_probing: bool,
+  prober: Prober,
 }
 
 impl LoadBalancer for PrequalLoadBalancer {
@@ -78,25 +79,7 @@ impl LoadBalancer for PrequalLoadBalancer {
       return None;
     }
 
-    if self.sync_probing {
-      prober::send_probes_sync(
-        envoy_lb,
-        &mut self.prober_state,
-        self.probe_rate,
-        healthy_host_count,
-        self.probe_pool.clone(),
-        self.rif_distribution.clone(),
-      );
-    } else {
-      prober::send_probes_async(
-        envoy_lb,
-        &mut self.prober_state,
-        self.probe_rate,
-        healthy_host_count,
-        self.probe_pool.clone(),
-        self.rif_distribution.clone(),
-      );
-    }
+    self.prober.send_probes(envoy_lb, healthy_host_count);
 
     // Lock acquired only temporarily, it gets unlocked immediately after this statement
     let rif_threshold = self.rif_distribution.lock().unwrap().get_rif_threshold();

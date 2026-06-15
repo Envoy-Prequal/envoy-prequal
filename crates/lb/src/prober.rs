@@ -26,14 +26,136 @@ static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
 });
 
 /// Keeps track of the per-thread state for the prober
-pub struct ProberState {
-  probe_rate_remainder: f64,
+pub struct Prober {
+  probe_rate: f32,
+  probe_rate_remainder: f32,
+  probe_pool: Arc<Mutex<ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
+  sync_probing: bool,
 }
 
-impl ProberState {
-  pub fn new() -> Self {
-    ProberState {
+impl Prober {
+  pub fn new(
+    probe_rate: f32,
+    sync_probing: bool,
+    probe_pool: Arc<Mutex<ProbePool>>,
+    rif_distribution: Arc<Mutex<RifDistribution>>,
+  ) -> Self {
+    Prober {
+      probe_rate,
       probe_rate_remainder: 0.0,
+      probe_pool,
+      rif_distribution,
+      sync_probing,
+    }
+  }
+
+
+  async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
+    let url = format!("http://{}/probe", replica.address);
+    let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
+
+    let payload: ProbePayload = response.json().await?;
+
+    Ok(ProbeResult {
+      rif: payload.rif as usize,
+      latency_us: payload.latency_us,
+      replica: replica.clone(),
+    })
+  }
+
+  /// Probes a selection of replicas, either asynchronously (spawned on the prober runtime) or
+  /// synchronously (blocking on the runtime with a bounded timeout) depending on `sync_probing`.
+  pub fn send_probes(&mut self, envoy_lb: &dyn EnvoyLoadBalancer, healthy_host_count: usize) {
+    let replica_ips = self.pick_replica_ips(envoy_lb, healthy_host_count);
+    let probe_pool = self.probe_pool.clone();
+    let rif_distribution = self.rif_distribution.clone();
+
+    if self.sync_probing {
+      PROBER_RUNTIME.block_on(async move {
+        let _ = tokio::time::timeout(
+          Duration::from_millis(150),
+          Self::send_probes_and_update_pool(replica_ips, probe_pool, rif_distribution),
+        )
+        .await;
+      });
+    } else {
+      PROBER_RUNTIME.handle().spawn(async move {
+        Self::send_probes_and_update_pool(replica_ips, probe_pool, rif_distribution).await;
+      });
+    }
+  }
+
+  /// Picks the replicas to probe this round and resolves them to addressable `Replica`s.
+  fn pick_replica_ips(
+    &mut self,
+    envoy_lb: &dyn EnvoyLoadBalancer,
+    healthy_host_count: usize,
+  ) -> Vec<Replica> {
+    let probe_amount = self.next_probe_count();
+
+    // if a replica returns None as the ip it's filtered out here, so the amount of probes sent
+    // might be lower than the computed probe amount.
+    Self::pick_replicas_to_probe(probe_amount, healthy_host_count)
+      .iter()
+      .filter_map(|index| {
+        let address = envoy_lb.get_healthy_host_address(0, *index)?;
+        Some(Replica {
+          index: *index,
+          address,
+          _priority: 0,
+        })
+      })
+      .collect::<Vec<Replica>>()
+  }
+
+  // compute the number of probes to send based on the probe rate and the remainder from the
+  // previous calls
+  fn next_probe_count(&mut self) -> usize {
+    let count = self.probe_rate + self.probe_rate_remainder;
+    let floor = count.floor();
+    self.probe_rate_remainder = count - floor;
+    floor as usize
+  }
+
+  fn pick_replicas_to_probe(probe_amount: usize, healthy_host_count: usize) -> Vec<usize> {
+    let mut rng = ThreadRng::default();
+
+    let distinct_indices = sample(
+      &mut rng,
+      healthy_host_count,
+      probe_amount.min(healthy_host_count),
+    );
+    distinct_indices.into_vec()
+  }
+
+  async fn send_probes_and_update_pool(
+    replicas: Vec<Replica>,
+    probe_pool: Arc<Mutex<ProbePool>>,
+    rif_distribution: Arc<Mutex<RifDistribution>>,
+  ) -> () {
+    let mut probes = JoinSet::<Result<ProbeResult, reqwest::Error>>::new();
+
+    for replica in replicas {
+      probes.spawn(async move { Self::send_probe(&replica).await });
+    }
+
+    while let Some(result) = probes.join_next().await {
+      if let Ok(Ok(probe_result)) = result {
+        let entry = ProbeEntry::new(
+          probe_result.replica.index as u32,
+          probe_result.rif as u32,
+          probe_result.latency_us,
+          Instant::now(),
+        );
+
+        if let Ok(mut pool) = probe_pool.lock() {
+          pool.push(entry);
+        }
+        if let Ok(mut distribution) = rif_distribution.lock() {
+          distribution.push(probe_result.rif as u32);
+        }
+      }
     }
   }
 }
@@ -51,135 +173,6 @@ struct ProbeResult {
   replica: Replica,
 }
 
-fn get_probe_amount(probe_rate: f64, prober_state: &mut ProberState) -> usize {
-  let mut probe_amount = probe_rate.floor() as usize;
-  prober_state.probe_rate_remainder += probe_rate - probe_amount as f64;
-  if prober_state.probe_rate_remainder >= 1.0 {
-    prober_state.probe_rate_remainder -= 1.0;
-    probe_amount += 1;
-  }
-  probe_amount
-}
-
-fn get_replica_ips_to_probe(
-  envoy_lb: &dyn EnvoyLoadBalancer,
-  prober_state: &mut ProberState,
-  probe_rate: f64,
-  healthy_host_count: usize,
-) -> Vec<Replica> {
-  // compute the number of probes to send based on the probe rate and the remainder from the
-  // previous call
-  let probe_amount = get_probe_amount(probe_rate, prober_state);
-
-  // if a replica returns None as the ip it's filtered out here, so the amount of probes sent might
-  // be lower than the computed probe amount.
-  pick_replicas_to_probe(probe_amount, healthy_host_count)
-    .iter()
-    .filter_map(|index| {
-      let address = envoy_lb.get_healthy_host_address(0, *index)?;
-      Some(Replica {
-        index: *index,
-        address,
-        _priority: 0,
-      })
-    })
-    .collect::<Vec<Replica>>()
-}
-
-/// Uses a separate thread to send probes to replicas
-pub fn send_probes_async(
-  envoy_lb: &dyn EnvoyLoadBalancer,
-  prober_state: &mut ProberState,
-  probe_rate: f64,
-  healthy_host_count: usize,
-  probe_pool: Arc<Mutex<ProbePool>>,
-  rif_distribution: Arc<Mutex<RifDistribution>>,
-) {
-  let handle = PROBER_RUNTIME.handle();
-
-  let replica_ips =
-    get_replica_ips_to_probe(envoy_lb, prober_state, probe_rate, healthy_host_count);
-
-  handle.spawn(async move {
-    send_probes_and_update_pool(replica_ips, probe_pool, rif_distribution).await;
-  });
-}
-
-
-pub fn send_probes_sync(
-  envoy_lb: &dyn EnvoyLoadBalancer,
-  prober_state: &mut ProberState,
-  probe_rate: f64,
-  healthy_host_count: usize,
-  probe_pool: Arc<Mutex<ProbePool>>,
-  rif_distribution: Arc<Mutex<RifDistribution>>,
-) {
-  let replica_ips =
-    get_replica_ips_to_probe(envoy_lb, prober_state, probe_rate, healthy_host_count);
-
-  PROBER_RUNTIME.block_on(async move {
-    let _ = tokio::time::timeout(
-      Duration::from_millis(150),
-      send_probes_and_update_pool(replica_ips, probe_pool, rif_distribution),
-    )
-    .await;
-  });
-}
-
-fn pick_replicas_to_probe(probe_amount: usize, healthy_host_count: usize) -> Vec<usize> {
-  let mut rng = ThreadRng::default();
-
-  let distinct_indices = sample(
-    &mut rng,
-    healthy_host_count,
-    probe_amount.min(healthy_host_count),
-  );
-  distinct_indices.into_vec()
-}
-
-async fn send_probes_and_update_pool(
-  replicas: Vec<Replica>,
-  probe_pool: Arc<Mutex<ProbePool>>,
-  rif_distribution: Arc<Mutex<RifDistribution>>,
-) -> () {
-  let mut probes = JoinSet::<Result<ProbeResult, reqwest::Error>>::new();
-
-  for replica in replicas {
-    probes.spawn(async move { send_probe(&replica).await });
-  }
-
-  while let Some(result) = probes.join_next().await {
-    if let Ok(Ok(probe_result)) = result {
-      let entry = ProbeEntry::new(
-        probe_result.replica.index as u32,
-        probe_result.rif as u32,
-        probe_result.latency_us,
-        Instant::now(),
-      );
-
-      if let Ok(mut pool) = probe_pool.lock() {
-        pool.push(entry);
-      }
-      if let Ok(mut distribution) = rif_distribution.lock() {
-        distribution.push(probe_result.rif as u32);
-      }
-    }
-  }
-}
-
-async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
-  let url = format!("http://{}/probe", replica.address);
-  let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
-
-  let payload: ProbePayload = response.json().await?;
-
-  Ok(ProbeResult {
-    rif: payload.rif as usize,
-    latency_us: payload.latency_us,
-    replica: replica.clone(),
-  })
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -187,15 +180,26 @@ mod tests {
 
   #[test]
   fn test_prober_state_initialization() {
-    let state = ProberState::new();
-    assert_eq!(state.probe_rate_remainder, 0.0);
+    let probe_pool = Arc::new(Mutex::new(ProbePool::new(
+      10,
+      Duration::from_secs(60),
+      0.5,
+      0.5,
+    )));
+    let rif_distribution = Arc::new(Mutex::new(RifDistribution::new(10, 0.5)));
+    let prober = Prober::new(1.0, false, probe_pool.clone(), rif_distribution.clone());
+    assert_eq!(prober.probe_rate_remainder, 0.0);
+    assert_eq!(prober.probe_rate, 1.0);
+    assert!(!prober.sync_probing);
+    assert!(Arc::ptr_eq(&probe_pool, &prober.probe_pool));
+    assert!(Arc::ptr_eq(&rif_distribution, &prober.rif_distribution));
   }
 
   #[test]
   fn test_pick_replicas_to_probe_within_bounds() {
     let healthy_count = 10;
     let amount = 3;
-    let replicas = pick_replicas_to_probe(amount, healthy_count);
+    let replicas = Prober::pick_replicas_to_probe(amount, healthy_count);
 
     assert_eq!(replicas.len(), amount);
 
@@ -216,7 +220,7 @@ mod tests {
     // it should cleanly cap at the healthy host count.
     let healthy_count = 5;
     let amount = 10;
-    let replicas = pick_replicas_to_probe(amount, healthy_count);
+    let replicas = Prober::pick_replicas_to_probe(amount, healthy_count);
 
     assert_eq!(replicas.len(), healthy_count);
 
@@ -230,13 +234,13 @@ mod tests {
 
   #[test]
   fn test_pick_replicas_to_probe_zero_amount() {
-    let replicas = pick_replicas_to_probe(0, 10);
+    let replicas = Prober::pick_replicas_to_probe(0, 10);
     assert!(replicas.is_empty());
   }
 
   #[test]
   fn test_pick_replicas_to_probe_zero_healthy() {
-    let replicas = pick_replicas_to_probe(5, 0);
+    let replicas = Prober::pick_replicas_to_probe(5, 0);
     assert!(replicas.is_empty());
   }
 }

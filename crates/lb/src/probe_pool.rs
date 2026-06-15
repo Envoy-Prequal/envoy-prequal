@@ -43,6 +43,7 @@ impl EvictionRule {
 }
 
 // Pool of probe responses used by the replica selector.
+
 pub struct ProbePool {
   entries: Vec<ProbeEntry>,
   max_size: usize,
@@ -300,8 +301,7 @@ impl ProbePool {
         .map(|(i, _)| i + boundary_index)
     } else {
       // If no hot probes, we evict the worst cold probe (highest latency)
-      self
-        .entries
+      self.entries[.. boundary_index]
         .iter()
         .enumerate()
         .max_by_key(|(_, a)| a.latency_us)
