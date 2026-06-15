@@ -120,6 +120,12 @@ impl LoadBalancer for PrequalLoadBalancer {
     _num_hosts_added: usize,
     _num_hosts_removed: usize,
   ) {
+    for index in 0 .. _num_hosts_removed {
+      if let Some(address) = envoy_lb.get_member_update_host_address(index, false) {
+        prober::evict_connection(&address);
+      }
+    }
+
     self
       .probe_pool
       .lock()

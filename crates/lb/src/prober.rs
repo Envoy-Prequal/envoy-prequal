@@ -345,7 +345,11 @@ async fn get_dial_sender(address: &str) -> Result<SendRequest<Bytes>, ProbeError
 }
 
 /// Drops the pooled connection for `address`, forcing the next probe to redial.
-fn evict_connection(address: &str) {
+///
+/// Called both on transport failure and when a host leaves the cluster, so a
+/// departed backend's idle (possibly half-open, never-dying) connection cannot
+/// linger in the pool forever.
+pub(crate) fn evict_connection(address: &str) {
   CONN_POOL.lock().remove(address);
 }
 
