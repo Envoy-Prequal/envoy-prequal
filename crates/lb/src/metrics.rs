@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 /// Stats tracking the probe round-trip lifecycle.
 pub struct ProbeStats {
-  pub sent: EnvoyCounterId,
-  pub timeout: EnvoyCounterId,
+  pub sent: EnvoyCounterVecId,
   pub ok: EnvoyCounterVecId,
   pub failed: EnvoyCounterVecId,
+  pub timeout: EnvoyCounterVecId,
   pub rtt_us: EnvoyHistogramId,
 }
 
@@ -84,10 +84,10 @@ impl LbStats {
 
     Some(Arc::new(Self {
       probe: ProbeStats {
-        sent: counter("probes_sent")?,
-        timeout: counter("probes_timeout")?,
+        sent: counter_vec("probes_sent")?,
         ok: counter_vec("probes_ok")?,
         failed: counter_vec("probes_failed")?,
+        timeout: counter_vec("probes_timeout")?,
         rtt_us: histogram("probe_rtt_us")?,
       },
       select: SelectStats {
@@ -130,8 +130,9 @@ pub trait PoolRecorder {
 }
 
 pub trait ProbeRecorder: PoolRecorder {
-  fn record_probe_sent(&mut self, count: u32);
+  fn record_probe_sent(&mut self, replica: u32);
   fn record_probe_ok(&mut self, replica: u32, rtt_us: u64);
+  fn record_probe_failed(&mut self, replica: u32);
   fn record_probe_timeout(&mut self, replica: u32);
 }
 
@@ -195,11 +196,11 @@ pub struct Recorder {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
 
   // Probe stats
-  pub sent: u64,
-  pub timeout: u64,
-  pub ok: Vec<u64>,     // Indexed by replica idx
-  pub failed: Vec<u64>, // Indexed by replica idx
-  pub rtt_us: Vec<u64>, // Queue of recent rtt's
+  pub sent: Vec<u64>,    // Indexed by replica idx
+  pub ok: Vec<u64>,      // Indexed by replica idx
+  pub failed: Vec<u64>,  // Indexed by replica idx
+  pub timeout: Vec<u64>, // Indexed by replica idx
+  pub rtt_us: Vec<u64>,  // Queue of recent rtt's
 
   // Select stats
   pub selected: Vec<u64>, // Indexed by replica idx
@@ -235,7 +236,7 @@ impl PoolRecorder for Recorder {
     }
 
     if selected as usize >= self.selected.len() {
-      self.selected.resize(selected as usize + 1, 0);
+      self.resize_for_replica_count(selected as usize + 1);
     }
     self.selected[selected as usize] += 1;
   }
@@ -283,24 +284,33 @@ impl PoolRecorder for Recorder {
 }
 
 impl ProbeRecorder for Recorder {
-  fn record_probe_sent(&mut self, count: u32) {
-    self.sent += count as u64;
+  fn record_probe_sent(&mut self, replica: u32) {
+    if replica as usize >= self.sent.len() {
+      self.resize_for_replica_count(replica as usize + 1);
+    }
+    self.sent[replica as usize] += 1;
   }
 
   fn record_probe_ok(&mut self, replica: u32, rtt_us: u64) {
     if replica as usize >= self.ok.len() {
-      self.ok.resize(replica as usize + 1, 0);
+      self.resize_for_replica_count(replica as usize + 1);
     }
     self.ok[replica as usize] += 1;
     self.rtt_us.push(rtt_us);
   }
 
-  fn record_probe_timeout(&mut self, replica: u32) {
+  fn record_probe_failed(&mut self, replica: u32) {
     if replica as usize >= self.failed.len() {
-      self.failed.resize(replica as usize + 1, 0);
+      self.resize_for_replica_count(replica as usize + 1);
     }
     self.failed[replica as usize] += 1;
-    self.timeout += 1;
+  }
+
+  fn record_probe_timeout(&mut self, replica: u32) {
+    if replica as usize >= self.timeout.len() {
+      self.resize_for_replica_count(replica as usize + 1);
+    }
+    self.timeout[replica as usize] += 1;
   }
 }
 
@@ -310,10 +320,10 @@ impl Recorder {
       envoy_lb_config,
 
       // Probe stats
-      sent: 0,
-      timeout: 0,
+      sent: Vec::new(),
       ok: Vec::new(),
       failed: Vec::new(),
+      timeout: Vec::new(),
       rtt_us: Vec::new(),
 
       // Select stats
@@ -342,11 +352,19 @@ impl Recorder {
     }
   }
 
+  pub fn resize_for_replica_count(&mut self, size: usize) {
+    self.sent.resize(size, 0);
+    self.ok.resize(size, 0);
+    self.failed.resize(size, 0);
+    self.timeout.resize(size, 0);
+    self.selected.resize(size, 0);
+  }
+
   /// Records a uniform-random fallback selection.
   pub fn record_random_fallback(&mut self, selected: u32) {
     self.random_fallback += 1;
     if selected as usize >= self.selected.len() {
-      self.selected.resize(selected as usize + 1, 0);
+      self.resize_for_replica_count(selected as usize + 1);
     }
     self.selected[selected as usize] += 1;
   }
@@ -364,11 +382,7 @@ impl Recorder {
     // Note these addresses might be wrong since the replica indices are not stable, and might've
     // rotated by now. However this is also how the pool operates, and fixing it costs too much
     // performance, so this is best-effort basis moment
-    let addresses = (0 .. self
-      .ok
-      .len()
-      .max(self.failed.len())
-      .max(self.selected.len()))
+    let addresses = (0 .. self.sent.len())
       .map(|idx| {
         envoy_lb
           .get_healthy_host_address(0, idx)
@@ -377,13 +391,12 @@ impl Recorder {
       .collect::<Vec<String>>();
 
     // Probe stats
-    inc(cfg, stat.probe.sent, &mut self.sent);
-    inc(cfg, stat.probe.timeout, &mut self.timeout);
-    for (idx, ok) in self.ok.iter_mut().enumerate() {
-      inc_vec(cfg, stat.probe.ok, &addresses[idx], ok);
-    }
-    for (idx, failed) in self.failed.iter_mut().enumerate() {
-      inc_vec(cfg, stat.probe.failed, &addresses[idx], failed);
+    for idx in 0 .. self.sent.len() {
+      let addr = &addresses[idx];
+      inc_vec(cfg, stat.probe.sent, &addr, &mut self.sent[idx]);
+      inc_vec(cfg, stat.probe.ok, &addr, &mut self.ok[idx]);
+      inc_vec(cfg, stat.probe.failed, &addr, &mut self.failed[idx]);
+      inc_vec(cfg, stat.probe.timeout, &addr, &mut self.timeout[idx]);
     }
     hist(cfg, stat.probe.rtt_us, &mut self.rtt_us);
 
@@ -492,7 +505,6 @@ mod tests {
         "prequal_lb_evict_worst_cold",
         "prequal_lb_evict_worst_hot",
         "prequal_lb_probes_sent",
-        "prequal_lb_probes_timeout",
         "prequal_lb_select_hcl",
         "prequal_lb_select_hcl_cold",
         "prequal_lb_select_hcl_hot",
@@ -502,9 +514,9 @@ mod tests {
     assert_eq!(
       sorted(&counter_vecs),
       [
-        "prequal_lb_probes_failed",
         "prequal_lb_probes_ok",
-        "prequal_lb_select_selected"
+        "prequal_lb_select_selected",
+        "prequal_lb_probes_timeout",
       ]
     );
     assert_eq!(
