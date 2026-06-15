@@ -140,7 +140,7 @@ impl ProbePool {
 
     e.uses_left = self.next_budget();
     self.entries.push(e);
-    recorder.record_push();
+    recorder.record_size(self.entries.len());
   }
 
   /// Records that the caller selected `replica_idx` to serve a query. Bumps
@@ -182,8 +182,10 @@ impl ProbePool {
     let (pos, hcl_classification) = self.select_by_hcl(rif_threshold, recorder)?;
     let selected_replica_idx = self.entries[pos].replica_idx;
     recorder.record_hcl_selection(selected_replica_idx, hcl_classification);
+    
     self.mark_used(pos, recorder);
     self.evict_per_query(rif_threshold, recorder);
+    recorder.record_size(self.entries.len());
     Some(selected_replica_idx)
   }
 
@@ -458,8 +460,8 @@ mod tests {
       self.boundary_rif = Some(rif_threshold);
     }
 
-    fn record_push(&mut self) {
-      self.pool_size += 1;
+    fn record_size(&mut self, pool_size: usize) {
+      self.pool_size = pool_size;
     }
   }
 

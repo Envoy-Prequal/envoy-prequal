@@ -24,7 +24,7 @@ impl PoolRecorder for DummyPoolRecorder {
   fn record_used_eviction(&mut self) {}
   fn record_replica_removal_eviction(&mut self) {}
   fn record_partition(&mut self, _: usize, _: usize, _: u32) {}
-  fn record_push(&mut self) {}
+  fn record_size(&mut self, _: usize) {}
 }
 
 fn generate_inputs(iterations: u64) -> ProbeInputs {

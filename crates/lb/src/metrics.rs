@@ -126,7 +126,7 @@ pub trait PoolRecorder {
   fn record_used_eviction(&mut self);
   fn record_replica_removal_eviction(&mut self);
   fn record_partition(&mut self, pool_size: usize, boundary_index: usize, rif_threshold: u32);
-  fn record_push(&mut self);
+  fn record_size(&mut self, pool_size: usize);
 }
 
 pub trait ProbeRecorder: PoolRecorder {
@@ -244,7 +244,6 @@ impl PoolRecorder for Recorder {
   fn record_oldest_eviction(&mut self, oldest_age: u64) {
     self.oldest += 1;
     self.oldest_age = oldest_age;
-    self.size = self.size.saturating_sub(1);
   }
 
   fn record_worst_eviction(&mut self, hcl_classification: HclClassification) {
@@ -253,22 +252,18 @@ impl PoolRecorder for Recorder {
       HclClassification::Hot => self.worst_hot += 1,
       HclClassification::Cold => self.worst_cold += 1,
     }
-    self.size = self.size.saturating_sub(1);
   }
 
   fn record_expired_eviction(&mut self, count: u64) {
     self.expired += count;
-    self.size = self.size.saturating_sub(count);
   }
 
   fn record_used_eviction(&mut self) {
     self.used += 1;
-    self.size = self.size.saturating_sub(1);
   }
 
   fn record_replica_removal_eviction(&mut self) {
     self.replica_removal += 1;
-    self.size = self.size.saturating_sub(1);
   }
 
   fn record_partition(&mut self, pool_size: usize, boundary_index: usize, rif_threshold: u32) {
@@ -278,8 +273,8 @@ impl PoolRecorder for Recorder {
     self.rif_threshold = rif_threshold as u64;
   }
 
-  fn record_push(&mut self) {
-    self.size += 1;
+  fn record_size(&mut self, pool_size: usize) {
+    self.size = pool_size as u64;
   }
 }
 
