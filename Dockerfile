@@ -22,11 +22,11 @@ COPY service/tsconfig.json service/app.ts service/worker_task.ts ./
 COPY service/work ./work
 RUN npm run build
 
-FROM envoyproxy/envoy:contrib-v1.38.0 AS ingress
+FROM envoyproxy/envoy:contrib-v1.38.2 AS ingress
 COPY --from=builder /work/target/release/libprequal.so /envoy/extensions/libprequal.so
 ENV ENVOY_DYNAMIC_MODULES_SEARCH_PATH=/envoy/extensions
 
-FROM envoyproxy/envoy:v1.38.0 AS backend
+FROM envoyproxy/envoy:v1.38.2 AS backend
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \

@@ -20,6 +20,8 @@ fn program_init() -> bool {
   prober::runtime_available()
 }
 
+
+
 fn new_lb_config(
   _name: &str,
   _config: &[u8],
@@ -33,7 +35,7 @@ fn new_lb_config(
     probe_pool: Arc::new(Mutex::new(ProbePool::new(
       lb_config.effective_pool_size(),
       Duration::from_millis(lb_config.effective_max_age_ms()),
-      lb_config.effective_b_reuse(),
+      lb_config.effective_reuse_delta(),
       lb_config.effective_r_remove(),
     ))),
     rif_distribution: Arc::new(Mutex::new(RifDistribution::new(
@@ -53,12 +55,18 @@ struct PrequalLbConfig {
 }
 
 impl LoadBalancerConfig for PrequalLbConfig {
-  fn new_load_balancer(&self, _envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
+  fn new_load_balancer(&self, envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
+    let probe_rate = self.lb_config.effective_probe_rate();
+    self
+      .probe_pool
+      .lock()
+      .refresh_b_reuse(envoy_lb.get_hosts_count(0), probe_rate);
+
     Box::new(PrequalLoadBalancer {
       probe_pool: self.probe_pool.clone(),
       rif_distribution: self.rif_distribution.clone(),
       prober_state: ProberState::new(),
-      probe_rate: self.lb_config.effective_probe_rate(),
+      probe_rate,
     })
   }
 }
@@ -104,5 +112,17 @@ impl LoadBalancer for PrequalLoadBalancer {
       .unwrap_or_else(|| rand::rng().random_range(0 .. healthy_host_count) as u32);
 
     Some(HostSelection::at_default_priority(selected_index))
+  }
+
+  fn on_host_membership_update(
+    &mut self,
+    envoy_lb: &dyn EnvoyLoadBalancer,
+    _num_hosts_added: usize,
+    _num_hosts_removed: usize,
+  ) {
+    self
+      .probe_pool
+      .lock()
+      .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
   }
 }
