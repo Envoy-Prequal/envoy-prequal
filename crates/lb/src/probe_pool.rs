@@ -63,10 +63,10 @@ fn calculate_b_reuse(
   let denominator = (1.0 - pool_size as f64 / num_replicas as f64) * probe_rate - r_remove as f64;
   if denominator <= 0.01 {
     envoy_log_warn!(
-      "Calculated b_reuse is very big or infinite, decrease r_remove, increase probe rate, reduce \
-       pool size, or increase num_replicas if this is unintended."
+      "b_reuse denominator non-positive (pool_size too close to num_replicas); clamping b_reuse to \
+       1.0 (no extra reuse). Reduce pool_size, increase probe_rate, or decrease r_remove if unintended."
     );
-    return f32::MAX;
+    return 1.0;
   }
   let b_reuse = (1.0 + reuse_delta as f64) / denominator;
   // Clamp to f32::MAX so it can never return infinity, which would corrupts next_budget.
