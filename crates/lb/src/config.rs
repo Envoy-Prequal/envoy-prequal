@@ -29,13 +29,13 @@ pub struct PrequalLbConfig {
 
 impl PrequalLbConfig {
   pub fn effective_q_rif(&self) -> f32 {
-    self.q_rif.unwrap_or(DEFAULT_Q_RIF)
+    self.q_rif.unwrap_or(DEFAULT_Q_RIF).clamp(0.0, 1.0)
   }
   pub fn effective_probe_rate(&self) -> f64 {
-    self.probe_rate.unwrap_or(DEFAULT_PROBE_RATE) as f64
+    self.probe_rate.unwrap_or(DEFAULT_PROBE_RATE).max(0.0) as f64
   }
   pub fn effective_pool_size(&self) -> usize {
-    self.pool_size.unwrap_or(DEFAULT_POOL_SIZE) as usize
+    self.pool_size.unwrap_or(DEFAULT_POOL_SIZE).max(1) as usize
   }
   pub fn effective_max_age_ms(&self) -> u64 {
     self.max_age_ms.unwrap_or(DEFAULT_MAX_AGE_MS) as u64
@@ -44,7 +44,7 @@ impl PrequalLbConfig {
     self.rif_distribution_window.unwrap_or(100) as usize
   }
   pub fn effective_r_remove(&self) -> f32 {
-    self.r_remove.unwrap_or(DEFAULT_R_REMOVE)
+    self.r_remove.unwrap_or(DEFAULT_R_REMOVE).max(0.0)
   }
   pub fn effective_reuse_delta(&self) -> f32 {
     self.reuse_delta.unwrap_or(DEFAULT_REUSE_DELTA)
@@ -119,6 +119,20 @@ mod tests {
     let p = write_tmp("garbage", "not json at all");
     let c = load_from(&p);
     assert_eq!(c.effective_pool_size(), 16);
+    let _ = fs::remove_file(&p);
+  }
+
+  #[test]
+  fn out_of_range_values_are_clamped() {
+    let p = write_tmp(
+      "clamped",
+      r#"{"q_rif":1.5,"pool_size":0,"r_remove":-1.0,"probe_rate":-2.0}"#,
+    );
+    let c = load_from(&p);
+    assert_eq!(c.effective_q_rif(), 1.0);
+    assert_eq!(c.effective_pool_size(), 1);
+    assert_eq!(c.effective_r_remove(), 0.0);
+    assert_eq!(c.effective_probe_rate(), 0.0);
     let _ = fs::remove_file(&p);
   }
 

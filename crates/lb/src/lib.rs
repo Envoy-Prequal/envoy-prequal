@@ -11,12 +11,13 @@ use crate::probe_pool::ProbePool;
 use crate::prober::ProberState;
 use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
+use parking_lot::Mutex;
 use rand::RngExt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn program_init() -> bool {
-  true
+  prober::runtime_available()
 }
 
 
@@ -59,7 +60,6 @@ impl LoadBalancerConfig for PrequalLbConfig {
     self
       .probe_pool
       .lock()
-      .unwrap()
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), probe_rate);
 
     Box::new(PrequalLoadBalancer {
@@ -94,17 +94,22 @@ impl LoadBalancer for PrequalLoadBalancer {
       self.rif_distribution.clone(),
     );
 
-    // Lock acquired only temporarily, it gets unlocked immediately after this statement
-    let rif_threshold = self.rif_distribution.lock().unwrap().get_rif_threshold();
-    let mut pool = self.probe_pool.lock().unwrap();
-
-    let selected_index = if pool.len() >= 2 {
-      pool
-        .select_replica(Instant::now(), rif_threshold)
-        .unwrap_or_else(|| rand::rng().random_range(0 .. healthy_host_count) as u32)
-    } else {
-      rand::rng().random_range(0 .. healthy_host_count) as u32
+    // The distribution lock is dropped before the pool lock is taken. Too few
+    // probes pooled (< 2) = fallback to random selection.
+    let rif_threshold = self.rif_distribution.lock().get_rif_threshold();
+    let selected = {
+      let mut pool = self.probe_pool.lock();
+      if pool.len() >= 2 {
+        pool.select_replica(Instant::now(), rif_threshold)
+      } else {
+        None
+      }
     };
+
+    // Probes carry the host index from probe time; cluster may have shrunk since
+    let selected_index = selected
+      .filter(|index| (*index as usize) < healthy_host_count)
+      .unwrap_or_else(|| rand::rng().random_range(0 .. healthy_host_count) as u32);
 
     Some(HostSelection::at_default_priority(selected_index))
   }
@@ -115,10 +120,15 @@ impl LoadBalancer for PrequalLoadBalancer {
     _num_hosts_added: usize,
     _num_hosts_removed: usize,
   ) {
+    for index in 0 .. _num_hosts_removed {
+      if let Some(address) = envoy_lb.get_member_update_host_address(index, false) {
+        prober::evict_connection(&address);
+      }
+    }
+
     self
       .probe_pool
       .lock()
-      .unwrap()
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
   }
 }
