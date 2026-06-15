@@ -59,6 +59,8 @@ pub fn send_probes(
   healthy_host_count: usize,
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
+  picked_replica_idx: u32
+
 ) {
   let handle = PROBER_RUNTIME.handle();
 
@@ -73,7 +75,7 @@ pub fn send_probes(
 
   // if a replica returns None as the ip it's filtered out here, so the amount of probes sent might
   // be lower than the computed probe amount.
-  let replica_ips = pick_replicas_to_probe(probe_amount, healthy_host_count)
+  let mut replica_ips = pick_replicas_to_probe(probe_amount, healthy_host_count)
     .iter()
     .filter_map(|index| {
       let address = envoy_lb.get_healthy_host_address(0, *index)?;
@@ -84,6 +86,14 @@ pub fn send_probes(
       })
     })
     .collect::<Vec<Replica>>();
+  
+    if let Some(picked_addr) = envoy_lb.get_healthy_host_address(0, picked_replica_idx as usize) {
+      replica_ips.push(Replica {
+        index: picked_replica_idx as usize,
+        address: picked_addr,
+        _priority: 0
+      });
+    }
 
   handle.spawn(async move {
     send_probes_and_update_pool(replica_ips, probe_pool, rif_distribution).await;

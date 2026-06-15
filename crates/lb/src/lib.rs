@@ -76,14 +76,6 @@ impl LoadBalancer for PrequalLoadBalancer {
       return None;
     }
 
-    prober::send_probes(
-      envoy_lb,
-      &mut self.prober_state,
-      self.probe_rate,
-      healthy_host_count,
-      self.probe_pool.clone(),
-      self.rif_distribution.clone(),
-    );
 
     // Lock acquired only temporarily, it gets unlocked immediately after this statement
     let rif_threshold = self.rif_distribution.lock().unwrap().get_rif_threshold();
@@ -96,6 +88,16 @@ impl LoadBalancer for PrequalLoadBalancer {
     } else {
       rand::rng().random_range(0 .. healthy_host_count) as u32
     };
+
+    prober::send_probes(
+      envoy_lb,
+      &mut self.prober_state,
+      self.probe_rate,
+      healthy_host_count,
+      self.probe_pool.clone(),
+      self.rif_distribution.clone(),
+      selected_index
+    );
 
     Some(HostSelection::at_default_priority(selected_index))
   }
