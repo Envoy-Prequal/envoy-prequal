@@ -59,6 +59,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
       prober: Prober::new(
         self.lb_config.effective_probe_rate(),
         self.probe_pool.clone(),
+        self.rif_distribution.clone(),
       ),
     })
   }

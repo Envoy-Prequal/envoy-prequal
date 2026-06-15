@@ -30,14 +30,20 @@ pub struct Prober {
   probe_rate: f32,
   probe_rate_remainder: f32,
   probe_pool: Arc<Mutex<ProbePool>>,
+  rif_distribution: Arc<Mutex<RifDistribution>>,
 }
 
 impl Prober {
-  pub fn new(probe_rate: f32, probe_pool: Arc<Mutex<ProbePool>>) -> Self {
+  pub fn new(
+    probe_rate: f32,
+    probe_pool: Arc<Mutex<ProbePool>>,
+    rif_distribution: Arc<Mutex<RifDistribution>>,
+  ) -> Self {
     Prober {
       probe_rate,
       probe_rate_remainder: 0.0,
       probe_pool,
+      rif_distribution,
     }
   }
 
@@ -61,8 +67,9 @@ impl Prober {
       .collect::<Vec<Replica>>();
 
     let probe_pool = self.probe_pool.clone();
+    let rif_distribution = self.rif_distribution.clone();
     handle.spawn(async move {
-      Self::send_probes_and_update_pool(replica_ips, probe_pool).await;
+      Self::send_probes_and_update_pool(replica_ips, probe_pool, rif_distribution).await;
     });
   }
 
@@ -89,6 +96,7 @@ impl Prober {
   async fn send_probes_and_update_pool(
     replicas: Vec<Replica>,
     probe_pool: Arc<Mutex<ProbePool>>,
+    rif_distribution: Arc<Mutex<RifDistribution>>,
   ) -> () {
     let mut probes = JoinSet::<Result<ProbeResult, reqwest::Error>>::new();
 
@@ -107,6 +115,9 @@ impl Prober {
 
         if let Ok(mut pool) = probe_pool.lock() {
           pool.push(entry);
+        }
+        if let Ok(mut distribution) = rif_distribution.lock() {
+          distribution.push(probe_result.rif as u32);
         }
       }
     }
@@ -152,10 +163,12 @@ mod tests {
       0.5,
       0.5,
     )));
-    let prober = Prober::new(1.0, probe_pool.clone());
+    let rif_distribution = Arc::new(Mutex::new(RifDistribution::new(10, 0.5)));
+    let prober = Prober::new(1.0, probe_pool.clone(), rif_distribution.clone());
     assert_eq!(prober.probe_rate_remainder, 0.0);
     assert_eq!(prober.probe_rate, 1.0);
     assert!(Arc::ptr_eq(&probe_pool, &prober.probe_pool));
+    assert!(Arc::ptr_eq(&rif_distribution, &prober.rif_distribution));
   }
 
   #[test]
