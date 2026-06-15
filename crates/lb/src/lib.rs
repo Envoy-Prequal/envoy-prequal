@@ -66,7 +66,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
 }
 
 struct PrequalLoadBalancer {
-  probe_pool: Arc<Mutex<probe_pool::ProbePool>>,
+  probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober: Prober,
 }
@@ -87,9 +87,9 @@ impl LoadBalancer for PrequalLoadBalancer {
     let selected_index = if pool.len() >= 2 {
       pool
         .select_replica(Instant::now(), rif_threshold)
-        .unwrap_or_else(|| rand::rng().random_range(0..healthy_host_count) as u32)
+        .unwrap_or_else(|| rand::rng().random_range(0 .. healthy_host_count) as u32)
     } else {
-      rand::rng().random_range(0..healthy_host_count) as u32
+      rand::rng().random_range(0 .. healthy_host_count) as u32
     };
 
     Some(HostSelection::at_default_priority(selected_index))

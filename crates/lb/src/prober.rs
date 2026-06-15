@@ -47,13 +47,27 @@ impl Prober {
     }
   }
 
-  /// Uses a seperate thread to send probes to replicas
+
+  async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
+    let url = format!("http://{}/probe", replica.address);
+    let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
+
+    let payload: ProbePayload = response.json().await?;
+
+    Ok(ProbeResult {
+      rif: payload.rif as usize,
+      latency_us: payload.latency_us,
+      replica: replica.clone(),
+    })
+  }
+
+  /// Uses a separate thread to send probes to replicas
   pub fn send_probes(&mut self, envoy_lb: &dyn EnvoyLoadBalancer, healthy_host_count: usize) {
     let handle = PROBER_RUNTIME.handle();
     let probe_amount = self.next_probe_count();
 
-    // if a replica returns None as the ip it's filtered out here, so the amount of probes sent might
-    // be lower than the computed probe amount.
+    // if a replica returns None as the ip it's filtered out here, so the amount of probes sent
+    // might be lower than the computed probe amount.
     let replica_ips = Self::pick_replicas_to_probe(probe_amount, healthy_host_count)
       .iter()
       .filter_map(|index| {
@@ -73,8 +87,8 @@ impl Prober {
     });
   }
 
-  // compute the number of probes to send based on the probe rate and the remainder from the previous
-  // calls
+  // compute the number of probes to send based on the probe rate and the remainder from the
+  // previous calls
   fn next_probe_count(&mut self) -> usize {
     let count = self.probe_rate + self.probe_rate_remainder;
     let floor = count.floor();
@@ -121,19 +135,6 @@ impl Prober {
         }
       }
     }
-  }
-
-  async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
-    let url = format!("http://{}/probe", replica.address);
-    let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
-
-    let payload: ProbePayload = response.json().await?;
-
-    Ok(ProbeResult {
-      rif: payload.rif as usize,
-      latency_us: payload.latency_us,
-      replica: replica.clone(),
-    })
   }
 }
 
