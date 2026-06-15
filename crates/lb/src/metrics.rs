@@ -386,12 +386,11 @@ impl Recorder {
       .collect::<Vec<String>>();
 
     // Probe stats
-    for idx in 0 .. self.sent.len() {
-      let addr = &addresses[idx];
-      inc_vec(cfg, stat.probe.sent, &addr, &mut self.sent[idx]);
-      inc_vec(cfg, stat.probe.ok, &addr, &mut self.ok[idx]);
-      inc_vec(cfg, stat.probe.failed, &addr, &mut self.failed[idx]);
-      inc_vec(cfg, stat.probe.timeout, &addr, &mut self.timeout[idx]);
+    for (idx, addr) in addresses.iter().enumerate() {
+      inc_vec(cfg, stat.probe.sent, addr, &mut self.sent[idx]);
+      inc_vec(cfg, stat.probe.ok, addr, &mut self.ok[idx]);
+      inc_vec(cfg, stat.probe.failed, addr, &mut self.failed[idx]);
+      inc_vec(cfg, stat.probe.timeout, addr, &mut self.timeout[idx]);
     }
     hist(cfg, stat.probe.rtt_us, &mut self.rtt_us);
 
@@ -499,7 +498,6 @@ mod tests {
         "prequal_lb_evict_worst",
         "prequal_lb_evict_worst_cold",
         "prequal_lb_evict_worst_hot",
-        "prequal_lb_probes_sent",
         "prequal_lb_select_hcl",
         "prequal_lb_select_hcl_cold",
         "prequal_lb_select_hcl_hot",
@@ -509,9 +507,11 @@ mod tests {
     assert_eq!(
       sorted(&counter_vecs),
       [
+        "prequal_lb_probes_failed",
         "prequal_lb_probes_ok",
-        "prequal_lb_select_selected",
+        "prequal_lb_probes_sent",
         "prequal_lb_probes_timeout",
+        "prequal_lb_select_selected",
       ]
     );
     assert_eq!(
@@ -537,9 +537,9 @@ mod tests {
   fn register_returns_none_on_error() {
     let mut cfg = MockEnvoyLbConfig::new();
     cfg
-      .expect_define_counter()
+      .expect_define_counter_vec()
       .times(1)
-      .returning(|_| Err(abi::envoy_dynamic_module_type_metrics_result::Frozen));
+      .returning(|_, _| Err(abi::envoy_dynamic_module_type_metrics_result::Frozen));
     assert!(LbStats::register(&cfg).is_none());
   }
 }

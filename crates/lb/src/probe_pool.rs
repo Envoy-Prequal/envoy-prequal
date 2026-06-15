@@ -182,7 +182,7 @@ impl ProbePool {
     let (pos, hcl_classification) = self.select_by_hcl(rif_threshold, recorder)?;
     let selected_replica_idx = self.entries[pos].replica_idx;
     recorder.record_hcl_selection(selected_replica_idx, hcl_classification);
-    
+
     self.mark_used(pos, recorder);
     self.evict_per_query(rif_threshold, recorder);
     recorder.record_size(self.entries.len());

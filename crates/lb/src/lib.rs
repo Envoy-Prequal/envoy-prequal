@@ -134,7 +134,7 @@ impl LoadBalancer for PrequalLoadBalancer {
 
     // Commit done before, so that this call is included in the measured time
     if let Some(stats) = &self.lb_stats {
-      rec.commit_recorded(envoy_lb, &stats);
+      rec.commit_recorded(envoy_lb, stats);
     }
     rec.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
 
