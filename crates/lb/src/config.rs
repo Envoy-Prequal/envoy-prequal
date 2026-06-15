@@ -4,6 +4,7 @@
 //! /etc/envoy/prequal.json. Missing file or parse errors fall back to the
 //! paper-recommended defaults (with an stderr line so the operator notices).
 
+use envoy_proxy_dynamic_modules_rust_sdk::envoy_log_warn;
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -103,7 +104,7 @@ fn load_from(path: &Path) -> PrequalLbConfig {
   let bytes = match fs::read(path) {
     Ok(b) => b,
     Err(e) => {
-      eprintln!(
+      envoy_log_warn!(
         "prequal-lb: cannot read {} ({e}); using defaults",
         path.display()
       );
@@ -114,7 +115,7 @@ fn load_from(path: &Path) -> PrequalLbConfig {
     Ok(cfg) => {
       let cfg: PrequalLbConfig = cfg;
       if let Err(e) = cfg.validate() {
-        eprintln!(
+        envoy_log_warn!(
           "prequal-lb: invalid config in {}: {}; using defaults",
           path.display(),
           e
@@ -125,7 +126,7 @@ fn load_from(path: &Path) -> PrequalLbConfig {
       }
     },
     Err(e) => {
-      eprintln!(
+      envoy_log_warn!(
         "prequal-lb: failed to parse {} ({e}); using defaults",
         path.display()
       );
