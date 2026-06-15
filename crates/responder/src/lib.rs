@@ -138,16 +138,16 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
 
     let t0 = Instant::now();
     let payload = state::probe_response();
-    let body =
-      serde_json::to_vec(&payload).unwrap_or_else(|_| b"{\"rif\":0,\"latency_us\":0}".to_vec());
+    let [(rif_name, rif_val), (lat_name, lat_val)] = payload.to_header_pairs();
 
     envoy_filter.send_response(
       200,
       &[
-        ("content-type", b"application/json"),
         ("cache-control", b"no-store"),
+        (rif_name, rif_val.as_bytes()),
+        (lat_name, lat_val.as_bytes()),
       ],
-      Some(&body),
+      None,
       None,
     );
 
@@ -217,13 +217,18 @@ mod tests {
       .times(1)
       .returning(|status, headers, body, _| {
         assert_eq!(status, 200);
-        assert!(
+        assert!(body.is_none());
+        let get_from_header = |header_key| {
           headers
             .iter()
-            .any(|(k, v)| *k == "content-type" && v == b"application/json")
+            .find(|(k, _)| *k == header_key)
+            .map(|(_, v)| std::str::from_utf8(v).unwrap())
+        };
+        let payload = ProbePayload::from_header_values(
+          get_from_header(prequal_common::HEADER_RIF),
+          get_from_header(prequal_common::HEADER_LATENCY_US),
         );
-        let body = body.expect("probe body");
-        let _payload: ProbePayload = serde_json::from_slice(body).expect("valid probe payload");
+        assert!(payload.is_some(), "valid probe payload headers");
       });
     envoy
       .expect_record_histogram_value()

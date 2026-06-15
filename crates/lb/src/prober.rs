@@ -106,14 +106,14 @@ async fn send_probes_and_update_pool(
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
 ) -> () {
-  let mut probes = JoinSet::<Result<ProbeResult, reqwest::Error>>::new();
+  let mut probes = JoinSet::<Option<ProbeResult>>::new();
 
   for replica in replicas {
     probes.spawn(async move { send_probe(&replica).await });
   }
 
   while let Some(result) = probes.join_next().await {
-    if let Ok(Ok(probe_result)) = result {
+    if let Ok(Some(probe_result)) = result {
       let entry = ProbeEntry::new(
         probe_result.replica.index as u32,
         probe_result.rif as u32,
@@ -131,13 +131,25 @@ async fn send_probes_and_update_pool(
   }
 }
 
-async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
+async fn send_probe(replica: &Replica) -> Option<ProbeResult> {
   let url = format!("http://{}/probe", replica.address);
-  let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
+  let response = HTTP_CLIENT
+    .get(&url)
+    .send()
+    .await
+    .ok()?
+    .error_for_status()
+    .ok()?;
 
-  let payload: ProbePayload = response.json().await?;
+  let headers = response.headers();
+  let get_from_header = |header_key: &str| headers.get(header_key).and_then(|v| v.to_str().ok());
 
-  Ok(ProbeResult {
+  let payload = ProbePayload::from_header_values(
+    get_from_header(prequal_common::HEADER_RIF),
+    get_from_header(prequal_common::HEADER_LATENCY_US),
+  )?;
+
+  Some(ProbeResult {
     rif: payload.rif as usize,
     latency_us: payload.latency_us,
     replica: replica.clone(),
