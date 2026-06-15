@@ -212,7 +212,7 @@ mod tests {
   fn validate_boundary_values_are_accepted() {
     let p = write_tmp(
       "boundary",
-      r#"{"q_rif":0.0,"probe_rate":0.0,"pool_size":1,"max_age_ms":1,"rif_distribution_window":1,"b_reuse":1.0,"r_remove":0.0}"#,
+      r#"{"q_rif":0.0,"probe_rate":0.0,"pool_size":1,"max_age_ms":1,"rif_distribution_window":1,"reuse_delta":1.0,"r_remove":0.0}"#,
     );
     let c = load_from(&p);
     assert!((c.effective_q_rif() - 0.0).abs() < 1e-6);
