@@ -82,3 +82,129 @@ impl RifDistribution {
     }
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use crate::rif_distribution::RifDistribution;
+
+  // Hand-written full branch+region coverage
+  #[test]
+  fn basic_mean_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(25);
+    distribution.push(50);
+    distribution.push(75);
+    assert_eq!(distribution.get_rif_threshold(), 50);
+  }
+
+  #[test]
+  fn set_window_size_to_size_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(25);
+    distribution.push(50);
+    distribution.push(75);
+    distribution.set_window_size(3);
+    assert_eq!(distribution.get_rif_threshold(), 50);
+  }
+
+  #[test]
+  fn set_window_size_shrink_window_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(25);
+    distribution.push(50);
+    distribution.push(75);
+    distribution.set_window_size(1);
+    assert_eq!(distribution.get_rif_threshold(), 75);
+  }
+
+  #[test]
+  fn set_window_size_grow_window_size_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(25);
+    distribution.push(50);
+    distribution.push(75);
+    distribution.set_window_size(400);
+    assert_eq!(distribution.get_rif_threshold(), 50);
+  }
+
+  #[test]
+  fn no_variance_is_mean_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(999);
+    assert_eq!(distribution.get_rif_threshold(), 999);
+  }
+
+  #[test]
+  fn q_rif_is_zero_test() {
+    let mut distribution = RifDistribution::new(3, 0.0);
+    distribution.push(999);
+    distribution.push(1000);
+    assert_eq!(distribution.get_rif_threshold(), 0);
+  }
+
+  #[test]
+  fn q_rif_is_one_test() {
+    // q_rif = 1 means the threshold is infinity, so all probes are cold
+    let mut distribution = RifDistribution::new(3, 1.0);
+    distribution.push(1);
+    distribution.push(500);
+    distribution.push(1000);
+    assert_eq!(distribution.get_rif_threshold(), u32::MAX);
+  }
+
+  #[test]
+  fn set_q_rif_test() {
+    let mut distribution = RifDistribution::new(3, 0.0);
+    distribution.push(999);
+    distribution.push(1000);
+    assert_eq!(distribution.get_rif_threshold(), 0);
+    distribution.set_q_rif(0.5);
+    assert_eq!(distribution.get_rif_threshold(), 999);
+  }
+
+  #[test]
+  fn full_window_test() {
+    let mut distribution = RifDistribution::new(2, 0.5);
+    distribution.push(999);
+    distribution.push(1000);
+    distribution.push(1);
+    distribution.push(1);
+    assert_eq!(distribution.get_rif_threshold(), 1);
+  }
+
+  // AI-assisted coverage
+  #[test]
+  fn window_size_zero_becomes_one_test() {
+    // new(0, _) should behave like window size 1
+    let mut distribution = RifDistribution::new(0, 0.5);
+    distribution.push(10);
+    distribution.push(20);
+    // only the most recent value should be kept
+    assert_eq!(distribution.get_rif_threshold(), 20);
+  }
+
+  #[test]
+  fn partial_fill_uses_size_not_capacity_test() {
+    // create a larger window but only push a few values
+    let mut distribution = RifDistribution::new(4, 0.5);
+    distribution.push(10);
+    distribution.push(20);
+    // mean should be computed over two samples (10 and 20) -> 15
+    assert_eq!(distribution.get_rif_threshold(), 15);
+  }
+
+  #[test]
+  fn grow_window_then_push_keeps_new_values_test() {
+    // push into a small window, grow it, then push more values into the new slots
+    let mut d = RifDistribution::new(3, 0.5);
+    d.push(10);
+    d.push(20);
+    d.push(30);
+    // grow to 5 -> internal buffer will have two zero slots appended
+    d.set_window_size(5);
+    d.push(40);
+    d.push(50);
+    // final samples in use should be 10,20,30,40,50 -> mean = 30
+    assert_eq!(d.get_rif_threshold(), 30);
+  }
+}
