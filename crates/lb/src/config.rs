@@ -197,7 +197,7 @@ mod tests {
   fn validate_negative_probe_rate_falls_back_to_defaults() {
     let p = write_tmp("bad_probe_rate", r#"{"probe_rate":-1.0}"#);
     let c = load_from(&p);
-    assert_eq!(c.effective_probe_rate(), DEFAULT_PROBE_RATE as f32);
+    assert_eq!(c.effective_probe_rate(), DEFAULT_PROBE_RATE);
     let _ = fs::remove_file(&p);
   }
 

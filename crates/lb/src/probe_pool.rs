@@ -70,7 +70,7 @@ fn calculate_b_reuse(
   }
   let b_reuse = (1.0 + reuse_delta) / denominator;
   // Clamp to f32::MAX so it can never return infinity, which would corrupts next_budget.
-  b_reuse.max(1.0).min(f32::MAX)
+  b_reuse.clamp(1.0, f32::MAX)
 }
 
 // Pool of probe responses used by the replica selector.
