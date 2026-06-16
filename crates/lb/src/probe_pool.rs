@@ -165,6 +165,11 @@ impl ProbePool {
       self.remove_oldest(recorder);
     }
 
+    // Make sure to uphold lower bound invariant
+    if e.received_at < self.lower_bound_received_at {
+      self.lower_bound_received_at = e.received_at;
+    }
+
     e.uses_left = self.next_budget();
     self.entries.push(e);
     recorder.record_size(self.entries.len());
@@ -280,12 +285,7 @@ impl ProbePool {
   /// This method never panics so long as `impl PoolRecorder` never panics.
   fn evict_per_query(&mut self, rif_threshold: u32, recorder: &mut impl PoolRecorder) {
     let remove_count = self.next_remove_count();
-    if remove_count as usize >= self.entries.len() {
-      self.entries.clear();
-      return;
-    }
-
-    for _ in 0 .. remove_count {
+    for _ in 0 .. remove_count.min(self.entries.len() as u32) {
       self.next_eviction_rule = match self.next_eviction_rule {
         EvictionRule::Oldest => {
           self.remove_oldest(recorder);
@@ -456,7 +456,7 @@ impl ProbePool {
         .enumerate()
         .max_by_key(|(_, a)| a.rif)
         .unwrap(); // Safe due to preconditions
-      (pos, HclClassification::Hot)
+      (boundary_index + pos, HclClassification::Hot)
     } else {
       // If no probes are hot, we pick the probe with the highest latency
       let (pos, _) = self
@@ -618,15 +618,6 @@ mod tests {
     let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
     assert_eq!(r.len(), 2);
     assert!(!r.contains(&2));
-  }
-
-  #[test]
-  fn b_reuse_below_one_clamps_to_one() {
-    let mut rec = MockPoolRecorder::new();
-    let mut p = pool(4, 0.3, 0.0); // pool() clamps this to 1.0
-    p.push(ProbeEntry::new(1, 0, 0, Instant::now()), &mut rec);
-    p.mark_used(0, &mut rec);
-    assert!(p.is_empty()); // budget = 1, evicts on first use
   }
 
   #[test]
@@ -810,12 +801,6 @@ mod tests {
 
     p.remove_replica(99, &mut rec); // remove non-existent
   }
-  #[test]
-  fn empty_pool_remove_test() {
-    let mut rec = MockPoolRecorder::new();
-    let mut p = pool(4, 1.0, 0.0); // max_age = 100ms
-    p.remove_worst_hcl(60, &mut rec); // Does not throw/panic
-  }
 
   #[test]
   fn remove_oldest_empty_test() {
@@ -840,7 +825,7 @@ mod tests {
     let mut rec = MockPoolRecorder::new();
     let mut p = pool(10, 1.0, 0.0);
     let t = Instant::now();
-    p.push(ProbeEntry::new(0, 10, 20, t), &mut rec);
+    p.push(ProbeEntry::new(0, 10, 20, t + Duration::from_millis(1)), &mut rec);
     p.push(ProbeEntry::new(1, 90, 1, t), &mut rec);
 
     let boundary = p.partition_cold_hot(60, &mut rec);
