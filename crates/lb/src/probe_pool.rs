@@ -2,6 +2,13 @@ use crate::metrics::PoolRecorder;
 use envoy_proxy_dynamic_modules_rust_sdk::envoy_log_warn;
 use std::time::{Duration, Instant};
 
+/// An entry in the probe pool, constructed from the result of a probe to a replica, and
+/// representing an option for replica selection.
+///
+/// Invariants:
+/// - `uses_left` is greater than or equal to 1
+///
+/// Destructor never panics
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProbeEntry {
   pub replica_idx: u32,
@@ -18,7 +25,7 @@ impl ProbeEntry {
       rif,
       latency_us,
       received_at,
-      uses_left: 0,
+      uses_left: 1,
     }
   }
 }
@@ -37,38 +44,22 @@ enum EvictionRule {
 }
 
 
-/// Probe reuse budget from Prequal §4 (arXiv:2312.10172):
+/// Pool of probe responses used by the replica selector.
 ///
-/// `b_reuse = max(1, (1 + reuse_delta) / ((1 - pool_size / num_replicas) * probe_rate - r_remove))`
+/// Invariants:
+/// - `entries.len()` is less than or equal to `max_size`
+/// - `entries` contains at most one entry per replica, identified by `replica_idx`
+/// - `max_size` is greater than 0
+/// - `max_age` is greater than 0
+/// - `reuse_delta` is finite and greater than or equal to -1
+/// - `b_reuse` is finite and greater than or equal to 1.0
+/// - `b_reuse_remainder` is greater than or equal to 0 and less than 1
+/// - `r_remove` is finite and greater than or equal to 0
+/// - `r_remove_remainder` is finite and greater than or equal to 0 and less than 1
+/// - `lower_bound_received_at` is less than or equal to the `received_at` of all entries in the
+///   pool
 ///
-/// `reuse_delta > 0` governs the net rate at which probes accumulate in the pool,
-/// `probe_rate` is the probing rate per query (r_probe in the paper), and
-/// `r_remove` is the configured per-query removal rate. Degenerate inputs
-/// (zero replicas, zero probe rate, or a non-positive denominator) produce
-/// non-finite intermediate values that `f64::max` resolves back to the 1.0
-/// floor.
-fn calculate_b_reuse(
-  pool_size: usize,
-  num_replicas: usize,
-  probe_rate: f64,
-  r_remove: f32,
-  reuse_delta: f32,
-) -> f32 {
-  let denominator = (1.0 - pool_size as f64 / num_replicas as f64) * probe_rate - r_remove as f64;
-  if denominator <= 0.01 {
-    envoy_log_warn!(
-      "Calculated b_reuse is very big or infinite, decrease r_remove, increase probe rate, reduce \
-       pool size, or increase num_replicas if this is unintended."
-    );
-    return f32::MAX;
-  }
-  let b_reuse = (1.0 + reuse_delta as f64) / denominator;
-  // Clamp to f32::MAX so it can never return infinity, which would corrupts next_budget.
-  b_reuse.max(1.0).min(f32::MAX as f64) as f32
-}
-
-
-// Pool of probe responses used by the replica selector.
+/// Destructor never panics
 pub struct ProbePool {
   entries: Vec<ProbeEntry>,
   max_size: usize,
@@ -83,9 +74,17 @@ pub struct ProbePool {
 }
 
 impl ProbePool {
+  /// Creates a new probe pool with the given configuration.
+  ///
+  /// Preconditions:
+  /// - `max_size` is greater than 0
+  /// - `max_age` is greater than 0
+  /// - `reuse_delta` is greater than or equal to -1
+  /// - `b_reuse` is finite and greater than or equal to 1.0
+  /// - `r_remove` is finite and greater than or equal to 0
+  ///
+  /// This method never panics
   pub fn new(max_size: usize, max_age: Duration, reuse_delta: f32, r_remove: f32) -> Self {
-    assert!(max_size >= 1, "max_size must be >= 1");
-    assert!(r_remove >= 0.0, "r_remove must be >= 0");
     Self {
       entries: Vec::with_capacity(max_size),
       max_size,
@@ -100,19 +99,45 @@ impl ProbePool {
     }
   }
 
+  /// Recalculates the probe reuse budget for entries in the pool for the given number of replicas
+  /// and probe rate.
+  ///
+  /// From Prequal §4 (arXiv:2312.10172):
+  /// `b_reuse = max(1, (1 + reuse_delta) / ((1 - pool_size / num_replicas) * probe_rate -
+  /// r_remove))`
+  ///
+  /// Preconditions:
+  /// - `probe_rate` is finite and greater than 0
+  ///
+  /// Postconditions:
+  /// - `b_reuse` is finite and 1.0 <= b_reuse <= f32::MAX
+  ///
+  /// This method never panics.
   pub fn refresh_b_reuse(&mut self, num_replicas: usize, probe_rate: f64) {
-    self.b_reuse = calculate_b_reuse(
-      self.max_size,
-      num_replicas,
-      probe_rate,
-      self.r_remove,
-      self.reuse_delta,
-    );
+    let denominator =
+      (1.0 - self.max_size as f64 / num_replicas as f64) * probe_rate - self.r_remove as f64;
+    if denominator <= 0.01 {
+      envoy_log_warn!(
+        "Calculated b_reuse is very big or infinite, decrease r_remove, increase probe rate, \
+         reduce pool size, or increase num_replicas if this is unintended."
+      );
+      self.b_reuse = f32::MAX;
+      return;
+    }
+    let b_reuse = (1.0 + self.reuse_delta as f64) / denominator;
+    // Clamp to f32::MAX so it can never return infinity, which would corrupts next_budget.
+    self.b_reuse = b_reuse.max(1.0).min(f32::MAX as f64) as f32;
   }
 
-  // Useful method for testing scenarios
+  /// Useful method for testing scenarios, to set b_reuse explicitly without calling
+  /// `refresh_b_reuse`.
+  ///
+  /// Preconditions:
+  /// - `b_reuse` is finite and greater than or equal to 1.0
+  ///
+  /// This method never panics
   pub fn set_b_reuse(&mut self, b_reuse: f32) {
-    self.b_reuse = b_reuse.max(1.0);
+    self.b_reuse = b_reuse;
   }
 
   /// Adds a probe response. If a probe for the same replica already exists,
@@ -121,6 +146,8 @@ impl ProbePool {
   /// replica. If at capacity after de-dupe, evicts the oldest by `received_at`
   /// (FIFO).
   /// Prequal eviction mechanism I.
+  ///
+  /// This method never panics so long as `impl PoolRecorder` never panics.
   pub fn push(&mut self, mut e: ProbeEntry, recorder: &mut impl PoolRecorder) {
     if let Some(pos) = self
       .entries
@@ -151,15 +178,22 @@ impl ProbePool {
   /// exists in the pool.
   ///
   /// Prequal eviction mechanism II.
+  ///
+  /// Preconditions:
+  /// - `pos` is smaller than `entries.len()`
+  ///
+  /// This method never panics so long as `impl PoolRecorder` never panics.
   fn mark_used(&mut self, pos: usize, recorder: &mut impl PoolRecorder) {
     let entry = &mut self.entries[pos];
-    entry.uses_left -= 1;
-    entry.rif += 1;
 
-    if entry.uses_left == 0 {
+    if entry.uses_left <= 1 {
       recorder.record_used_eviction();
       self.entries.swap_remove(pos);
+      return;
     }
+
+    entry.uses_left -= 1;
+    entry.rif += 1;
   }
 
   /// Per-query housekeeping. Evicts expired probes, records the self-send
@@ -167,6 +201,8 @@ impl ProbePool {
   /// self-send compensation), and applies the per-query "remove worst"
   /// pressure. Pass `picked = None` if the selector fell back to uniform
   /// random because pool occupancy was below the threshold.
+  ///
+  /// This method never panics so long as `impl PoolRecorder` never panics.
   pub fn select_replica(
     &mut self,
     now: Instant,
@@ -179,7 +215,7 @@ impl ProbePool {
       return None;
     }
 
-    let (pos, hcl_classification) = self.select_by_hcl(rif_threshold, recorder)?;
+    let (pos, hcl_classification) = self.select_by_hcl(rif_threshold, recorder);
     let selected_replica_idx = self.entries[pos].replica_idx;
     recorder.record_hcl_selection(selected_replica_idx, hcl_classification);
 
@@ -190,22 +226,35 @@ impl ProbePool {
   }
 
 
-  /// Read-only iterator over the current probes. Used by the replica selector
-  /// to evaluate HCL across the pool.
+  /// Returns a read-only iterator over the current entries.
+  ///
+  /// This method never panics
   pub fn iter(&self) -> impl Iterator<Item = &ProbeEntry> {
     self.entries.iter()
   }
 
-  /// Current pool occupancy. Paper §4: the selector falls back to uniform
-  /// random selection when this drops below 2.
+  /// Returns the current pool occupancy.
+  ///
+  /// This method never panics
   pub fn len(&self) -> usize {
     self.entries.len()
   }
 
+  /// Returns true if the pool is empty.
+  ///
+  /// This method never panics
   pub fn is_empty(&self) -> bool {
     self.entries.is_empty()
   }
 
+  /// Computes the next reuse budget for pool entries. Uses the remainder for deterministic
+  /// rounding, to respect the fractional part of `b_reuse` over time. Returns a value greater than
+  /// or equal to 1.
+  ///
+  /// Postconditions:
+  /// - Returned value is greater than or equal to 1
+  ///
+  /// This method never panics
   fn next_budget(&mut self) -> u32 {
     let budget = self.b_reuse + self.b_reuse_remainder;
     let floor = budget.floor();
@@ -213,8 +262,14 @@ impl ProbePool {
     floor as u32
   }
 
-  /// Compute the next number of probes to evict.
-  /// Uses dithering for fractional rates
+  /// Computes the next number of probes to evict. Uses the remainder for deterministic rounding, to
+  /// respect the fractional part of `r_remove` over time. Returns a value greater than or equal to
+  /// 0.
+  ///
+  /// Postconditions:
+  /// - Returned value is greater than or equal to 0
+  ///
+  /// This method never panics
   fn next_remove_count(&mut self) -> u32 {
     let count = self.r_remove + self.r_remove_remainder;
     let floor = count.floor();
@@ -222,8 +277,14 @@ impl ProbePool {
     floor as u32
   }
 
+  /// This method never panics so long as `impl PoolRecorder` never panics.
   fn evict_per_query(&mut self, rif_threshold: u32, recorder: &mut impl PoolRecorder) {
-    let remove_count = self.next_remove_count().min(self.entries.len() as u32);
+    let remove_count = self.next_remove_count();
+    if remove_count as usize >= self.entries.len() {
+      self.entries.clear();
+      return;
+    }
+
     for _ in 0 .. remove_count {
       self.next_eviction_rule = match self.next_eviction_rule {
         EvictionRule::Oldest => {
@@ -243,6 +304,8 @@ impl ProbePool {
   /// dropped. Skips the scan when the oldest known probe is still within
   /// `max_age` (tracked via `lower_bound_received_at`).
   /// Prequal eviction mechanism III.
+  ///
+  /// This method never panics so long as `impl PoolRecorder` never panics.
   fn evict_expired(&mut self, now: Instant, recorder: &mut impl PoolRecorder) {
     if now.duration_since(self.lower_bound_received_at) < self.max_age {
       return;
@@ -266,13 +329,14 @@ impl ProbePool {
   /// `evict_per_query`. Scans linearly rather than taking `entries[0]` because
   /// async probe arrival can deliver responses out of receipt order, so
   /// insertion order is not a safe proxy for age.
+  ///
+  /// This method never panics so long as `impl PoolRecorder` never panics.
   fn remove_oldest(&mut self, recorder: &mut impl PoolRecorder) {
-    if let Some(pos) = self
+    if let Some((pos, _)) = self
       .entries
       .iter()
       .enumerate()
       .min_by_key(|(_, p)| p.received_at)
-      .map(|(i, _)| i)
     {
       self.lower_bound_received_at = self.entries[pos].received_at;
       recorder.record_oldest_eviction(self.lower_bound_received_at.elapsed().as_micros() as u64);
@@ -280,9 +344,10 @@ impl ProbePool {
     }
   }
 
-  /// Drops all entries for `replica_idx`. Called when Envoy removes the host
-  /// from the cluster so the selector cannot pick a replica that no longer
-  /// exists.
+  /// Drop the entry for `replica_idx`, if it exists. Called when Envoy removes the host
+  /// from the cluster so the selector cannot pick that replica anymore.
+  ///
+  /// This method never panics so long as `impl PoolRecorder` never panics.
   pub fn remove_replica(&mut self, replica_idx: u32, recorder: &mut impl PoolRecorder) {
     if let Some(pos) = self
       .entries
@@ -294,23 +359,26 @@ impl ProbePool {
     }
   }
 
+  /// Preconditions:
+  /// - `self.entries` is not empty.
+  ///
+  /// This method never panics so long as `impl PoolRecorder` never panics.
   fn remove_worst_hcl(&mut self, rif_threshold: u32, recorder: &mut impl PoolRecorder) {
-    if self.entries.is_empty() {
-      return;
-    }
-
-    if let Some((pos, hcl_classification)) = self.select_by_inverse_hcl(rif_threshold, recorder) {
-      recorder.record_worst_eviction(hcl_classification);
-      self.entries.swap_remove(pos);
-    }
+    let (pos, hcl_classification) = self.select_by_inverse_hcl(rif_threshold, recorder);
+    recorder.record_worst_eviction(hcl_classification);
+    self.entries.swap_remove(pos);
   }
 
+  /// Quite standard in-place partition algorithm
+  ///
+  /// Preconditions:
+  /// - `self.entries` is not empty
+  ///
+  /// Postconditions:
+  /// - `0 <= boundary_index <= self.entries.len()`
+  ///
+  /// This method never panics so long as `impl PoolRecorder` never panics.
   fn partition_cold_hot(&mut self, rif_threshold: u32, recorder: &mut impl PoolRecorder) -> usize {
-    if self.entries.is_empty() {
-      return 0;
-    }
-
-    // In-place partition
     let mut boundary_index = 0;
     let mut upper = self.entries.len() - 1;
     loop {
@@ -333,60 +401,71 @@ impl ProbePool {
     boundary_index
   }
 
-
+  /// Preconditions:
+  /// - `self.entries` is not empty.
+  ///
+  /// Postconditions:
+  /// - `0 <= pos < self.entries.len()`
+  ///
+  /// This method never panics so long as `impl PoolRecorder` never panics.
   fn select_by_hcl(
     &mut self,
     rif_threshold: u32,
     recorder: &mut impl PoolRecorder,
-  ) -> Option<(usize, HclClassification)> {
-    if self.entries.is_empty() {
-      return None;
-    }
+  ) -> (usize, HclClassification) {
     let boundary_index = self.partition_cold_hot(rif_threshold, recorder);
 
     if boundary_index == 0 {
-      // "if all probes in the pool are hot, then the one with lowest RIF is chosen"
-      self
+      // If all probes in the pool are hot, then the one with lowest RIF is chosen
+      let (pos, _) = self
         .entries
         .iter()
         .enumerate()
         .min_by_key(|(_, a)| a.rif)
-        .map(|(i, _)| (i, HclClassification::Hot))
+        .unwrap(); // Safe due to preconditions
+      (pos, HclClassification::Hot)
     } else {
-      // "otherwise, the cold probe with the lowest latency is chosen.
-      self.entries[.. boundary_index]
+      // Otherwise, the cold probe with the lowest latency is chosen
+      let (pos, _) = self.entries[.. boundary_index]
         .iter()
         .enumerate()
         .min_by_key(|(_, a)| a.latency_us)
-        .map(|(i, _)| (i, HclClassification::Cold))
+        .unwrap(); // Safe due to preconditions
+      (pos, HclClassification::Cold)
     }
   }
 
+  /// Preconditions:
+  /// - `self.entries` is not empty.
+  ///
+  /// Postconditions:
+  /// - `0 <= pos < self.entries.len()`
+  ///
+  /// This method never panics so long as `impl PoolRecorder` never panics.
   fn select_by_inverse_hcl(
     &mut self,
     rif_threshold: u32,
     recorder: &mut impl PoolRecorder,
-  ) -> Option<(usize, HclClassification)> {
-    if self.entries.is_empty() {
-      return None;
-    }
+  ) -> (usize, HclClassification) {
     let boundary_index = self.partition_cold_hot(rif_threshold, recorder);
 
     if boundary_index < self.entries.len() {
-      // If there are hot probes, we want to evict the worst hot probe (highest RIF)
-      self.entries[boundary_index ..]
+      // If there are hot probes, we pick the one with the highest RIF
+      let (pos, _) = self.entries[boundary_index ..]
         .iter()
         .enumerate()
         .max_by_key(|(_, a)| a.rif)
-        .map(|(i, _)| (i + boundary_index, HclClassification::Hot))
+        .unwrap(); // Safe due to preconditions
+      (pos, HclClassification::Hot)
     } else {
-      // If no hot probes, we evict the worst cold probe (highest latency)
-      self
+      // If no probes are hot, we pick the probe with the highest latency
+      let (pos, _) = self
         .entries
         .iter()
         .enumerate()
         .max_by_key(|(_, a)| a.latency_us)
-        .map(|(i, _)| (i, HclClassification::Cold))
+        .unwrap(); // Safe due to preconditions
+      (pos, HclClassification::Cold)
     }
   }
 }
@@ -642,8 +721,8 @@ mod tests {
     let t = Instant::now();
     p.push(ProbeEntry::new(0, 100, 20, t), &mut rec);
     p.push(ProbeEntry::new(1, 50, 20, t), &mut rec);
-    let selected = p.select_by_hcl(75, &mut rec).unwrap();
-    assert_eq!(1, p.entries[selected.0].replica_idx);
+    let (selected, _) = p.select_by_hcl(75, &mut rec);
+    assert_eq!(1, p.entries[selected].replica_idx);
   }
 
   #[test]
@@ -653,8 +732,8 @@ mod tests {
     let t = Instant::now();
     p.push(ProbeEntry::new(0, 100, 20, t), &mut rec);
     p.push(ProbeEntry::new(1, 50, 20, t), &mut rec);
-    let selected = p.select_by_hcl(0, &mut rec).unwrap();
-    assert_eq!(1, p.entries[selected.0].replica_idx);
+    let (selected, _) = p.select_by_hcl(0, &mut rec);
+    assert_eq!(1, p.entries[selected].replica_idx);
   }
 
   #[test]
@@ -664,8 +743,8 @@ mod tests {
     let t = Instant::now();
     p.push(ProbeEntry::new(0, 100, 20, t), &mut rec);
     p.push(ProbeEntry::new(1, 50, 20, t), &mut rec);
-    let selected = p.select_by_inverse_hcl(40, &mut rec).unwrap();
-    assert_eq!(0, p.entries[selected.0].replica_idx);
+    let (selected, _) = p.select_by_inverse_hcl(40, &mut rec);
+    assert_eq!(0, p.entries[selected].replica_idx);
   }
 
   #[test]
@@ -675,8 +754,8 @@ mod tests {
     let t = Instant::now();
     p.push(ProbeEntry::new(0, 100, 5, t), &mut rec);
     p.push(ProbeEntry::new(1, 50, 20, t), &mut rec);
-    let selected = p.select_by_hcl(100, &mut rec).unwrap();
-    assert_eq!(0, p.entries[selected.0].replica_idx);
+    let (selected, _) = p.select_by_hcl(100, &mut rec);
+    assert_eq!(0, p.entries[selected].replica_idx);
   }
 
   #[test]
@@ -686,8 +765,8 @@ mod tests {
     let t = Instant::now();
     p.push(ProbeEntry::new(0, 100, 5, t), &mut rec);
     p.push(ProbeEntry::new(1, 50, 20, t), &mut rec);
-    let selected = p.select_by_inverse_hcl(100, &mut rec).unwrap();
-    assert_eq!(1, p.entries[selected.0].replica_idx);
+    let (selected, _) = p.select_by_inverse_hcl(100, &mut rec);
+    assert_eq!(1, p.entries[selected].replica_idx);
   }
 
   #[test]
@@ -717,26 +796,17 @@ mod tests {
   }
 
   #[test]
-  fn empty_pool_hcl_test() {
-    let mut rec = MockPoolRecorder::new();
-    let mut p = pool(4, 1.0, 0.0);
-    assert_eq!(p.partition_cold_hot(60, &mut rec), 0);
-    assert!(p.select_by_hcl(60, &mut rec).is_none());
-    assert!(p.select_by_inverse_hcl(60, &mut rec).is_none());
-  }
-
-  #[test]
   fn replica_remove_test() {
     let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 1.0, 0.0); // max_age = 100ms
     let t = Instant::now();
     p.push(ProbeEntry::new(0, 100, 20, t), &mut rec);
     p.push(ProbeEntry::new(1, 50, 20, t), &mut rec);
-    let selected = p.select_by_hcl(40, &mut rec).unwrap();
-    assert_eq!(1, p.entries[selected.0].replica_idx);
+    let (selected, _) = p.select_by_hcl(40, &mut rec);
+    assert_eq!(1, p.entries[selected].replica_idx);
     p.remove_replica(1, &mut rec);
-    let selected = p.select_by_hcl(40, &mut rec).unwrap();
-    assert_eq!(0, p.entries[selected.0].replica_idx);
+    let (selected, _) = p.select_by_hcl(40, &mut rec);
+    assert_eq!(0, p.entries[selected].replica_idx);
 
     p.remove_replica(99, &mut rec); // remove non-existent
   }
