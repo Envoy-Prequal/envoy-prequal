@@ -8,7 +8,7 @@ use statrs::distribution::{ContinuousCDF, Normal};
 ///
 /// This method never panics
 fn icdf_standard_normal(quantile: f64) -> f64 {
-  debug_assert!(0.0 <= quantile && quantile <= 1.0);
+  debug_assert!((0.0 ..= 1.0).contains(&quantile));
   Normal::new(0.0, 1.0).unwrap().inverse_cdf(quantile)
 }
 
@@ -45,7 +45,7 @@ impl RifDistribution {
   /// This method never panics
   pub fn new(window_size: usize, q_rif: f32) -> Self {
     debug_assert!(window_size > 0);
-    debug_assert!(0.0 <= q_rif && q_rif <= 1.0);
+    debug_assert!((0.0 ..= 1.0).contains(&q_rif));
     Self {
       samples: vec![0; window_size],
       size: 0,
@@ -96,7 +96,7 @@ impl RifDistribution {
   ///
   /// This methods never panics
   pub fn set_q_rif(&mut self, q_rif: f32) {
-    debug_assert!(0.0 <= q_rif && q_rif <= 1.0);
+    debug_assert!((0.0 ..= 1.0).contains(&q_rif));
     self.icdf_p = icdf_standard_normal(q_rif as f64);
   }
 
@@ -217,6 +217,16 @@ mod tests {
   }
 
   // AI-assisted coverage
+  #[test]
+  fn window_size_zero_becomes_one_test() {
+    // new(0, _) should behave like window size 1
+    let mut distribution = RifDistribution::new(0, 0.5);
+    distribution.push(10);
+    distribution.push(20);
+    // only the most recent value should be kept
+    assert_eq!(distribution.get_rif_threshold(), 20);
+  }
+
   #[test]
   fn partial_fill_uses_size_not_capacity_test() {
     // create a larger window but only push a few values
