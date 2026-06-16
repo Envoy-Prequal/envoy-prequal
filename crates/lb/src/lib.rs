@@ -11,14 +11,14 @@ use crate::probe_pool::ProbePool;
 use crate::prober::ProberState;
 use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
+use parking_lot::Mutex;
 use rand::RngExt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn program_init() -> bool {
   true
 }
-
 
 
 fn new_lb_config(
@@ -59,7 +59,6 @@ impl LoadBalancerConfig for PrequalLbConfig {
     self
       .probe_pool
       .lock()
-      .unwrap()
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), probe_rate);
 
     Box::new(PrequalLoadBalancer {
@@ -95,8 +94,8 @@ impl LoadBalancer for PrequalLoadBalancer {
     );
 
     // Lock acquired only temporarily, it gets unlocked immediately after this statement
-    let rif_threshold = self.rif_distribution.lock().unwrap().get_rif_threshold();
-    let mut pool = self.probe_pool.lock().unwrap();
+    let rif_threshold = self.rif_distribution.lock().get_rif_threshold();
+    let mut pool = self.probe_pool.lock();
 
     let selected_index = if pool.len() >= 2 {
       pool
@@ -118,7 +117,6 @@ impl LoadBalancer for PrequalLoadBalancer {
     self
       .probe_pool
       .lock()
-      .unwrap()
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
   }
 }

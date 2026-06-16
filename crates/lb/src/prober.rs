@@ -1,11 +1,12 @@
 use crate::probe_pool::{ProbeEntry, ProbePool};
 use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
+use parking_lot::Mutex;
 use prequal_common::ProbePayload;
 use rand::rngs::ThreadRng;
 use rand::seq::index::sample;
 use reqwest::Client;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::task::JoinSet;
@@ -121,12 +122,8 @@ async fn send_probes_and_update_pool(
         Instant::now(),
       );
 
-      if let Ok(mut pool) = probe_pool.lock() {
-        pool.push(entry);
-      }
-      if let Ok(mut distribution) = rif_distribution.lock() {
-        distribution.push(probe_result.rif as u32);
-      }
+      probe_pool.lock().push(entry);
+      rif_distribution.lock().push(probe_result.rif as u32);
     }
   }
 }
