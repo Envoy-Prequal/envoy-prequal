@@ -832,7 +832,7 @@ mod tests {
 
   #[test]
   fn remove_oldest_test() {
-    let mut rec = MockPoolRecorder::new();
+    let mut rec: MockPoolRecorder = MockPoolRecorder::new();
     let mut p = pool(10, 1.0, 0.0);
     let t = Instant::now();
     p.push(
@@ -841,18 +841,10 @@ mod tests {
     );
     p.push(ProbeEntry::new(1, 90, 1, t), &mut rec);
 
-    let boundary = p.partition_cold_hot(60, &mut rec);
     p.remove_oldest(&mut rec);
-
-    let cold_replicas: Vec<u32> = p.entries[.. boundary]
-      .iter()
-      .map(|e| e.replica_idx)
-      .collect();
-    let hot_replicas: Vec<u32> = p.entries[boundary ..]
-      .iter()
-      .map(|e| e.replica_idx)
-      .collect();
-    assert_eq!(cold_replicas, vec![1]);
-    assert!(hot_replicas.is_empty());
+    assert_eq!(
+      p.iter().map(|e| e.replica_idx).collect::<Vec<u32>>(),
+      vec![0]
+    );
   }
 }

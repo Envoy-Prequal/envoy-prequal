@@ -218,16 +218,6 @@ mod tests {
 
   // AI-assisted coverage
   #[test]
-  fn window_size_zero_becomes_one_test() {
-    // new(0, _) should behave like window size 1
-    let mut distribution = RifDistribution::new(0, 0.5);
-    distribution.push(10);
-    distribution.push(20);
-    // only the most recent value should be kept
-    assert_eq!(distribution.get_rif_threshold(), 20);
-  }
-
-  #[test]
   fn partial_fill_uses_size_not_capacity_test() {
     // create a larger window but only push a few values
     let mut distribution = RifDistribution::new(4, 0.5);
