@@ -1,21 +1,91 @@
+# Self-contained full-LB demo: one ingress Envoy running libprequal.so in front
+# of three responder-sidecar backends with deliberately skewed CPU cost. The LB
+# probes each backend's /probe signal and steers traffic toward the colder
+# (lighter) replicas. See README.md and run.sh.
+
+# Shared backend definition: service-base image (node service + envoy sidecar in
+# one container). All backends share the `service` network alias so the ingress
+# Envoy's STRICT_DNS cluster discovers them all and load-balances across them.
+x-backend: &backend
+  build:
+    context: ../service
+  image: service-base:latest
+  volumes:
+    - ../envoy/responder.yaml:/etc/envoy/responder.yaml:ro
+    - ../target/release/libprequal_responder.so:/envoy/extensions/libprequal_responder.so:ro
+  networks:
+    default:
+      aliases:
+        - service
+  environment: &backend-env
+    PORT: 3001
+    WORKER_POOL_SIZE: 4
+
 services:
-  responder:
-    build:
-      context: ../service
-    image: service-base:latest
-    ports:
-      - "3100:3000"
-      - "8180:8080"
-      - "9911:9901"
-    volumes:
-      - ../envoy/responder.yaml:/etc/envoy/responder.yaml:ro
-      - ../target/release/libprequal_responder.so:/envoy/extensions/libprequal_responder.so:ro
+  # Ingress LB. Needs the Envoy *contrib* image: the dynamic-module load-balancing
+  # policy ships in contrib. Mounts the static ingress config (STRICT_DNS over the
+  # `service` alias), the Prequal LB config, and the compiled LB module.
+  ingress:
+    image: envoyproxy/envoy:contrib-v1.38.0
+    command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
     environment:
-      PORT: 3001
-      WORKER_POOL_SIZE: 4
-      HASH_CALCULATIONS: 5000000
-      HASH_CALCULATIONS_SD: 500000
-      RANDOM_ARRAY_ACCESSES: 500
-      RANDOM_ARRAY_ACCESSES_SD: 100
-      IO_OPERATIONS: 20
-      IO_OPERATIONS_SD: 4
+      ENVOY_DYNAMIC_MODULES_SEARCH_PATH: /envoy/extensions
+    ports:
+      - "10000:10000"   # data ingress
+      - "9901:9901"     # admin / stats
+    volumes:
+      - ../envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
+      - ../envoy/prequal.json:/etc/envoy/prequal.json:ro
+      - ../target/release/libprequal.so:/envoy/extensions/libprequal.so:ro
+    depends_on:
+      - backend_fast_a
+      - backend_fast_b
+      - backend_slow
+
+  # Two light replicas (cold) ...
+  backend_fast_a:
+    <<: *backend
+    hostname: fast-a
+    ports:
+      - "8181:8080"     # this replica's probe listener
+    environment:
+      <<: *backend-env
+      HASH_CALCULATIONS: 2000000
+      HASH_CALCULATIONS_SD: 200000
+
+  backend_fast_b:
+    <<: *backend
+    hostname: fast-b
+    ports:
+      - "8182:8080"
+    environment:
+      <<: *backend-env
+      HASH_CALCULATIONS: 2000000
+      HASH_CALCULATIONS_SD: 200000
+
+  # ... and one heavy replica (hot): ~4x the CPU cost per request, so it runs
+  # hotter under the same offered load and should receive proportionally fewer
+  # selections.
+  backend_slow:
+    <<: *backend
+    hostname: slow
+    ports:
+      - "8183:8080"
+    environment:
+      <<: *backend-env
+      HASH_CALCULATIONS: 8000000
+      HASH_CALCULATIONS_SD: 800000
+
+  # Cross-compiles both .so modules to match the Envoy runtime glibc. Run via the
+  # `build` profile (run.sh does this automatically when the .so files are stale).
+  builder:
+    build:
+      context: ../builder
+    image: builder:latest
+    profiles: ["build"]
+    working_dir: /work
+    environment:
+      CARGO_HOME: /work/target/.cargo-home
+    volumes:
+      - ..:/work
+    command: cargo build --release
