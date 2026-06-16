@@ -4,9 +4,9 @@
 
 ---
 
-## How Prequal's implementation works
+## How Prequal works
 
-In modern service meshes with heterogeneous hardware or/and unpredictable background noise, CPU utilization is a poor routing signal. **Prequal** abandons CPU metrics to focus on what actually minimizes tail latency: **requests-in-flight (RIF)** and **estimated recent latency**. It achieves this by extending the "power of *d* choices" with **asynchronous, reusable probes**.
+In modern service meshes with heterogeneous hardware and/or unpredictable background noise, CPU utilization is a poor routing signal. **Prequal** abandons CPU metrics to focus on what actually minimizes tail latency: **requests-in-flight (RIF)** and **estimated recent latency**. It achieves this by extending the "power of *d* choices" with **asynchronous, reusable probes**.
 
 The probe signal is a stable contract — a small JSON payload ([`ProbePayload`](crates/common/src/lib.rs)) served on `GET /probe`:
 
@@ -19,14 +19,14 @@ The probe signal is a stable contract — a small JSON payload ([`ProbePayload`]
 
 For each request the LB:
 
-1. Probes `probe_rate` number of randomly-chosen healthy replicas, asynchronously, with a `probe_timeout` (<!-- TODO implement in our config -->), and folds each answer into the pool.
+1. Probes `probe_rate` randomly-chosen healthy replicas (on average; the fractional part is dithered), asynchronously and off the hot path, each with a short fixed timeout, and folds each answer into the pool. <!-- TODO: make the per-probe timeout configurable; currently fixed at 3 ms in crates/lb/src/prober.rs -->
 2. Maintains a probe pool with 0-1 entries per replica, size-capped at `pool_size`, with entries expiring after `max_age_ms` ms.
 3. Selects via HCL against a dynamic RIF threshold:
    - The threshold is the `q_rif` quantile of recently-observed RIFs (`mean + z(q_rif)·σ` over a sliding window of `rif_distribution_window` samples). Replicas with `rif ≤ threshold` are cold, the rest hot.
    - If any cold replica exists → pick the cold one with the lowest latency.
    - If all are hot → pick the one with the lowest RIF.
    - If the pool holds fewer than 2 entries → fall back to uniform random.
-4. Applies Prequal's pool hygiene: a picked probe's RIF is bumped by 1 (self-send compensation) and consumes one of its `b_reuse` uses; a per-query removal rate `r_remove` alternatingly (1-1-1-...) evicts the oldest and the worst (highest-RIF hot, else highest-latency cold) entry; expired and removed-host entries are dropped.
+4. Applies Prequal's pool hygiene: a picked probe's RIF is bumped by 1 (self-send compensation) and consumes one of its `b_reuse` uses; a per-query removal rate `r_remove` (dithered) evicts entries, alternating each time between the oldest and the worst (highest-RIF hot, else highest-latency cold) entry; expired and removed-host entries are dropped.
 
 ```mermaid
 sequenceDiagram
@@ -157,7 +157,6 @@ cargo build --release
 | ------------------------- | --------------- | ------- | ---------------------------------------------------- |
 | `q_rif`                   | float`0.0–1.0` | `0.75`  | RIF quantile for the hot/cold threshold              |
 | `probe_rate`              | float`≥ 0`     | `2.0`   | Probes sent per incoming request                     |
-| `probe_timeout_ms`        | int`≥ 1`       | `50`    | Timeout for each async probe request (ms)            |
 | `pool_size`               | int`≥ 1`       | `16`    | Max probe entries retained in the pool               |
 | `max_age_ms`              | int`≥ 1`       | `100`   | Max age of a pool entry (ms) before it expires       |
 | `rif_distribution_window` | int`≥ 1`       | `100`   | Sliding-window size for the RIF-quantile estimate    |
@@ -177,7 +176,7 @@ Both modules export Envoy stats (scrapeable at `/stats/prometheus` on each admin
 
 (In Envoy's Prometheus output these custom stats are emitted with the `envoy_dynamicmodulescustom_` prefix, e.g. `envoy_dynamicmodulescustom_prequal_lb_select_hcl`.)
 
-The Compose-based stack provisions Prometheus (5 s scrape) and Grafana with three dashboards — `prequal-lb`, `replica-cpu`, `envoy-latency` ([monitoring/grafana/dashboards/](monitoring/grafana/dashboards/)). When run via the harness, Grafana is at `http://localhost:3000` (`admin`/`admin`) and Envoy admin at `http://localhost:9901`.
+The Compose-based stack provisions Prometheus (1 s scrape) and Grafana with three dashboards — `prequal-lb`, `replica-cpu`, `envoy-latency` ([monitoring/grafana/dashboards/](monitoring/grafana/dashboards/)). When run via the harness, Grafana is at `http://localhost:3000` (`admin`/`admin`) and Envoy admin at `http://localhost:9901`.
 
 ## Integration & deployment
 
