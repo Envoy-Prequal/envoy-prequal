@@ -1,198 +1,260 @@
 {
-  "annotations": {
-    "list": [
-      {
-        "builtIn": 1,
-        "datasource": {"type": "grafana", "uid": "-- Grafana --"},
-        "enable": true,
-        "hide": true,
-        "iconColor": "rgba(0, 211, 255, 1)",
-        "name": "Annotations & Alerts",
-        "type": "dashboard"
-      }
-    ]
-  },
-  "editable": true,
-  "graphTooltip": 1,
-  "id": null,
-  "links": [],
-  "panels": [
-    {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "description": "Live requests-in-flight gauge from each replica's `prequal_responder` sidecar filter. Headline LB pathology indicator: lines diverge when traffic distribution is uneven.",
-      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
-      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 0},
-      "id": 1,
-      "options": {
-        "legend": {"calcs": ["last", "max", "mean"], "displayMode": "table", "placement": "bottom"},
-        "tooltip": {"mode": "multi", "sort": "desc"}
-      },
-      "targets": [
-        {
-          "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "expr": "envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}",
-          "legendFormat": "{{instance}}",
-          "refId": "A"
-        }
-      ],
-      "title": "RIF per replica",
-      "type": "timeseries"
+ "annotations": {
+  "list": [
+   {
+    "builtIn": 1,
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
     },
-    {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "description": "Data requests completed per second on each replica (rate of `prequal_responder_samples`). Shows how the ingress LB is distributing /work across the cluster.",
-      "fieldConfig": {"defaults": {"unit": "reqps", "min": 0}, "overrides": []},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 10},
-      "id": 2,
-      "options": {
-        "legend": {"calcs": ["last", "mean"], "displayMode": "table", "placement": "bottom"},
-        "tooltip": {"mode": "multi", "sort": "desc"}
-      },
-      "targets": [
-        {
-          "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "expr": "rate(envoy_dynamicmodulescustom_prequal_responder_samples{job=\"service_sidecars\"}[30s])",
-          "legendFormat": "{{instance}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Samples/sec per replica (data requests)",
-      "type": "timeseries"
+    "enable": true,
+    "hide": true,
+    "iconColor": "rgba(0, 211, 255, 1)",
+    "name": "Annotations & Alerts",
+    "type": "dashboard"
+   }
+  ]
+ },
+ "editable": true,
+ "graphTooltip": 1,
+ "id": null,
+ "links": [],
+ "panels": [
+  {
+   "description": "Live requests-in-flight gauge from each replica's `prequal_responder` sidecar filter. Headline LB pathology indicator: lines diverge when traffic distribution is uneven.",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0
     },
-    {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "description": "Probe requests handled per second by each replica's responder. Equals the prober's `rprobe` × ingress query rate divided across replicas. Goes to 0 when no Prequal selector is active.",
-      "fieldConfig": {"defaults": {"unit": "reqps", "min": 0}, "overrides": []},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 10},
-      "id": 3,
-      "options": {
-        "legend": {"calcs": ["last", "mean"], "displayMode": "table", "placement": "bottom"},
-        "tooltip": {"mode": "multi", "sort": "desc"}
-      },
-      "targets": [
-        {
-          "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "expr": "rate(envoy_dynamicmodulescustom_prequal_responder_probes{job=\"service_sidecars\"}[30s])",
-          "legendFormat": "{{instance}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Probes/sec per replica",
-      "type": "timeseries"
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 10,
+    "w": 24,
+    "x": 0,
+    "y": 0
+   },
+   "id": 1,
+   "options": {
+    "legend": {
+     "calcs": [
+      "last",
+      "max",
+      "mean"
+     ],
+     "displayMode": "table",
+     "placement": "bottom"
     },
-    {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "description": "Time spent inside the responder filter generating a probe reply (microseconds). This is overhead on the probe path — should stay sub-millisecond. P95/P99 from the responder's own histogram.",
-      "fieldConfig": {"defaults": {"unit": "µs", "min": 0}, "overrides": []},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 18},
-      "id": 4,
-      "options": {
-        "legend": {"calcs": ["last", "max"], "displayMode": "table", "placement": "bottom"},
-        "tooltip": {"mode": "multi", "sort": "desc"}
-      },
-      "targets": [
-        {
-          "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "expr": "histogram_quantile(0.50, sum by (le, instance) (rate(envoy_dynamicmodulescustom_prequal_responder_probe_handle_us_bucket{job=\"service_sidecars\"}[30s])))",
-          "legendFormat": "{{instance}} p50",
-          "refId": "A"
-        },
-        {
-          "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "expr": "histogram_quantile(0.95, sum by (le, instance) (rate(envoy_dynamicmodulescustom_prequal_responder_probe_handle_us_bucket{job=\"service_sidecars\"}[30s])))",
-          "legendFormat": "{{instance}} p95",
-          "refId": "B"
-        }
-      ],
-      "title": "Probe handler latency (responder filter)",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "description": "Cluster-wide aggregate of replica RIF — useful as a single 'system in-flight' signal.",
-      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 18},
-      "id": 5,
-      "options": {
-        "legend": {"calcs": ["last", "max", "mean"], "displayMode": "table", "placement": "bottom"},
-        "tooltip": {"mode": "single"}
-      },
-      "targets": [
-        {
-          "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "expr": "sum(envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"})",
-          "legendFormat": "total RIF",
-          "refId": "A"
-        },
-        {
-          "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "expr": "max(envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"})",
-          "legendFormat": "max RIF (worst replica)",
-          "refId": "B"
-        },
-        {
-          "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "expr": "avg(envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"})",
-          "legendFormat": "avg RIF",
-          "refId": "C"
-        }
-      ],
-      "title": "Cluster RIF (sum / max / avg)",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "description": "Per-container CPU usage (cores), from cAdvisor. Includes Node + sidecar Envoy.",
-      "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []},
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 26},
-      "id": 6,
-      "options": {
-        "legend": {"calcs": ["last", "max", "mean"], "displayMode": "table", "placement": "bottom"},
-        "tooltip": {"mode": "multi", "sort": "desc"}
-      },
-      "targets": [
-        {
-          "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "expr": "rate(container_cpu_usage_seconds_total{image=\"service-base:latest\"}[30s])",
-          "legendFormat": "{{name}}",
-          "refId": "A"
-        }
-      ],
-      "title": "CPU per replica (cores used)",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "description": "CPU utilization as fraction of allocated CPU. 1.0 = container is saturating its cgroup CPU limit. Requires `cpus:` set on the service (compose.yaml `x-cpu-limit`).",
-      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1.2}, "overrides": []},
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 26},
-      "id": 7,
-      "options": {
-        "legend": {"calcs": ["last", "max", "mean"], "displayMode": "table", "placement": "bottom"},
-        "tooltip": {"mode": "multi", "sort": "desc"}
-      },
-      "targets": [
-        {
-          "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "expr": "rate(container_cpu_usage_seconds_total{image=\"service-base:latest\"}[30s]) / on(name) (container_spec_cpu_quota{image=\"service-base:latest\"} / container_spec_cpu_period{image=\"service-base:latest\"})",
-          "legendFormat": "{{name}}",
-          "refId": "A"
-        }
-      ],
-      "title": "CPU utilization vs allocation",
-      "type": "timeseries"
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
     }
-  ],
-  "refresh": "5s",
-  "schemaVersion": 38,
-  "style": "dark",
-  "tags": ["prequal", "responder"],
-  "templating": {"list": []},
-  "time": {"from": "now-5m", "to": "now"},
-  "timepicker": {},
-  "timezone": "browser",
-  "title": "Prequal Responder — Per Replica",
-  "uid": "prequal-responder",
-  "version": 1,
-  "weekStart": ""
+   },
+   "targets": [
+    {
+     "expr": "envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"}",
+     "legendFormat": "{{pod}}",
+     "refId": "A"
+    }
+   ],
+   "title": "RIF per replica",
+   "type": "timeseries"
+  },
+  {
+   "description": "Data requests completed per second on each replica (rate of `prequal_responder_samples`). Shows how the ingress LB is distributing /work across the cluster.",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps",
+     "min": 0
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 0,
+    "y": 10
+   },
+   "id": 2,
+   "options": {
+    "legend": {
+     "calcs": [
+      "last",
+      "mean"
+     ],
+     "displayMode": "table",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "expr": "rate(envoy_dynamicmodulescustom_prequal_responder_samples{job=\"envoy\"}[30s])",
+     "legendFormat": "{{pod}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Samples/sec per replica (data requests)",
+   "type": "timeseries"
+  },
+  {
+   "description": "Probe requests handled per second by each replica's responder. Equals the prober's `rprobe` \u00d7 ingress query rate divided across replicas. Goes to 0 when no Prequal selector is active.",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps",
+     "min": 0
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 12,
+    "y": 10
+   },
+   "id": 3,
+   "options": {
+    "legend": {
+     "calcs": [
+      "last",
+      "mean"
+     ],
+     "displayMode": "table",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "expr": "rate(envoy_dynamicmodulescustom_prequal_responder_probes{job=\"envoy\"}[30s])",
+     "legendFormat": "{{pod}}",
+     "refId": "A"
+    }
+   ],
+   "title": "Probes/sec per replica",
+   "type": "timeseries"
+  },
+  {
+   "description": "Time spent inside the responder filter generating a probe reply (microseconds). This is overhead on the probe path \u2014 should stay sub-millisecond. P95/P99 from the responder's own histogram.",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "\u00b5s",
+     "min": 0
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 0,
+    "y": 18
+   },
+   "id": 4,
+   "options": {
+    "legend": {
+     "calcs": [
+      "last",
+      "max"
+     ],
+     "displayMode": "table",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "expr": "histogram_quantile(0.50, sum by (le, pod) (rate(envoy_dynamicmodulescustom_prequal_responder_probe_handle_us_bucket{job=\"envoy\"}[30s])))",
+     "legendFormat": "{{pod}} p50",
+     "refId": "A"
+    },
+    {
+     "expr": "histogram_quantile(0.95, sum by (le, pod) (rate(envoy_dynamicmodulescustom_prequal_responder_probe_handle_us_bucket{job=\"envoy\"}[30s])))",
+     "legendFormat": "{{pod}} p95",
+     "refId": "B"
+    }
+   ],
+   "title": "Probe handler latency (responder filter)",
+   "type": "timeseries"
+  },
+  {
+   "description": "Cluster-wide aggregate of replica RIF \u2014 useful as a single 'system in-flight' signal.",
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0
+    },
+    "overrides": []
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 12,
+    "y": 18
+   },
+   "id": 5,
+   "options": {
+    "legend": {
+     "calcs": [
+      "last",
+      "max",
+      "mean"
+     ],
+     "displayMode": "table",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "single"
+    }
+   },
+   "targets": [
+    {
+     "expr": "sum(envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"})",
+     "legendFormat": "total RIF",
+     "refId": "A"
+    },
+    {
+     "expr": "max(envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"})",
+     "legendFormat": "max RIF (worst replica)",
+     "refId": "B"
+    },
+    {
+     "expr": "avg(envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"})",
+     "legendFormat": "avg RIF",
+     "refId": "C"
+    }
+   ],
+   "title": "Cluster RIF (sum / max / avg)",
+   "type": "timeseries"
+  }
+ ],
+ "refresh": "5s",
+ "schemaVersion": 38,
+ "style": "dark",
+ "tags": [
+  "prequal",
+  "responder"
+ ],
+ "templating": {
+  "list": []
+ },
+ "time": {
+  "from": "now-5m",
+  "to": "now"
+ },
+ "timepicker": {},
+ "timezone": "browser",
+ "title": "Prequal Responder \u2014 Per Replica",
+ "uid": "prequal-responder",
+ "version": 1,
+ "weekStart": ""
 }

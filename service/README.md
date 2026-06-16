@@ -29,7 +29,7 @@ service/
 Multi-stage:
 
 1. **build**: `node:22-alpine`, runs `tsc` → `/app/dist`.
-2. **runtime**: `envoyproxy/envoy:v1.38.0` (Ubuntu) + `nodejs` (NodeSource 22.x) + `tini` + `dist/`.
+2. **runtime**: `envoyproxy/envoy:v1.38.2` (Ubuntu) + `nodejs` (NodeSource 22.x) + `tini` + `dist/`.
 
 ```bash
 docker compose --profile realistic build   # or any profile that uses *_sidecar svc
