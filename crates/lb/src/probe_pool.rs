@@ -825,7 +825,10 @@ mod tests {
     let mut rec = MockPoolRecorder::new();
     let mut p = pool(10, 1.0, 0.0);
     let t = Instant::now();
-    p.push(ProbeEntry::new(0, 10, 20, t + Duration::from_millis(1)), &mut rec);
+    p.push(
+      ProbeEntry::new(0, 10, 20, t + Duration::from_millis(1)),
+      &mut rec,
+    );
     p.push(ProbeEntry::new(1, 90, 1, t), &mut rec);
 
     let boundary = p.partition_cold_hot(60, &mut rec);
