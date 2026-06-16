@@ -348,7 +348,8 @@ impl ProbePool {
         .map(|(i, _)| i + boundary_index)
     } else {
       // If no hot probes, we evict the worst cold probe (highest latency)
-      self.entries[.. boundary_index]
+      self
+        .entries
         .iter()
         .enumerate()
         .max_by_key(|(_, a)| a.latency_us)
