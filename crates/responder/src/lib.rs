@@ -154,6 +154,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
     let handle_us = t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
     let _ = envoy_filter.record_histogram_value(self.probe_handle_us, handle_us);
     let _ = envoy_filter.increment_counter(self.probes, 1);
+    let _ = envoy_filter.set_gauge(self.rif, state::current_rif() as u64);
 
     abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::StopIteration
   }
@@ -233,6 +234,7 @@ mod tests {
       .expect_increment_counter()
       .times(1)
       .returning(|_, _| Ok(()));
+    envoy.expect_set_gauge().times(1).returning(|_, _| Ok(()));
 
     let status = filter.on_request_headers(&mut envoy, false);
     assert_eq!(
