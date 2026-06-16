@@ -1,6 +1,6 @@
 {
   "q_rif": 0.6,
-  "probe_rate": 2.0,
+  "probe_rate": 1.0,
   "pool_size": 16,
   "max_age_ms": 100,
   "r_remove": 0.5,
