@@ -550,9 +550,9 @@ mod tests {
   fn register_returns_none_on_error() {
     let mut cfg = MockEnvoyLbConfig::new();
     cfg
-      .expect_define_counter_vec()
+      .expect_define_counter()
       .times(1)
-      .returning(|_, _| Err(abi::envoy_dynamic_module_type_metrics_result::Frozen));
+      .returning(|_| Err(abi::envoy_dynamic_module_type_metrics_result::Frozen));
     assert!(LbStats::register(&cfg).is_none());
   }
 }
