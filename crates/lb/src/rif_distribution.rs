@@ -1,9 +1,29 @@
 use statrs::distribution::{ContinuousCDF, Normal};
 
-fn icdf_standard_normal(p: f64) -> f64 {
-  Normal::new(0.0, 1.0).unwrap().inverse_cdf(p)
+/// Computes the icdf_q value for the standard normal distribution. This is the value v for which
+/// the area under the curve from -inf to v is equal to the specified quantile.
+///
+/// Preconditions:
+/// - `0.0 <= quantile <= 1.0`
+/// 
+/// This method never panics
+fn icdf_standard_normal(quantile: f64) -> f64 {
+  Normal::new(0.0, 1.0).unwrap().inverse_cdf(quantile)
 }
 
+/// Assumptions:
+/// - The sum of squares of all samples will fit in a u64.
+///
+/// Invariants:
+/// - `samples.len()` is greater than 0
+/// - `size` is less than or equal to `samples.len()`
+/// - `idx` is less than `samples.len()`
+/// - Element before `idx`, respecting modular arithmetic, contains a sample, or there are no
+///   samples.
+/// - Samples are ordered from oldest to newest based on when `push()` was called, with `idx`
+///   pointing at the oldest sample.
+/// - `rif_acc` is the sum of all samples currently in the window
+/// - `rif_sq_acc` is the sum of squares of all samples currently in the window
 pub struct RifDistribution {
   samples: Vec<u32>,
   size: usize,
@@ -14,9 +34,17 @@ pub struct RifDistribution {
 }
 
 impl RifDistribution {
+  /// Creates a new `RifDistribution` with the specified window size and quantile for the RIF
+  /// threshold.
+  ///
+  /// Preconditions:
+  /// - `window_size` is greater than 0
+  /// - `0.0 <= q_rif <= 1.0`
+  /// 
+  /// This method never panics
   pub fn new(window_size: usize, q_rif: f32) -> Self {
     Self {
-      samples: vec![0; window_size.max(1)],
+      samples: vec![0; window_size],
       size: 0,
       idx: 0,
       rif_acc: 0,
@@ -26,8 +54,11 @@ impl RifDistribution {
   }
 
   #[allow(dead_code)]
+  /// Preconditions:
+  /// - `window_size` is greater than 0
+  /// 
+  /// This method never panics
   pub fn set_window_size(&mut self, window_size: usize) {
-    let window_size = window_size.max(1);
     if window_size == self.samples.len() {
       return;
     }
@@ -54,10 +85,17 @@ impl RifDistribution {
   }
 
   #[allow(dead_code)]
+  /// Sets the new quantile for the RIF threshold.
+  ///
+  /// Preconditions:
+  /// - `0.0 <= q_rif <= 1.0`
+  /// 
+  /// This methods never panics
   pub fn set_q_rif(&mut self, q_rif: f32) {
     self.icdf_p = icdf_standard_normal(q_rif as f64);
   }
 
+  /// This method never panics
   pub fn push(&mut self, rif: u32) {
     if self.size < self.samples.len() {
       self.size += 1;
@@ -71,6 +109,7 @@ impl RifDistribution {
     self.idx = (self.idx + 1) % self.samples.len();
   }
 
+  /// This method never panics
   pub fn get_rif_threshold(&self) -> u32 {
     let n = self.size.max(1) as f64;
     let mean = self.rif_acc as f64 / n;
