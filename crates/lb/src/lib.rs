@@ -27,6 +27,15 @@ fn new_lb_config(
   _config: &[u8],
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
 ) -> Option<Box<dyn LoadBalancerConfig>> {
+  // Set panic hook to capture backtrace, if this is enabled.
+  std::panic::set_hook(Box::new(|info| {
+    envoy_log_error!("LB panicked with: {}", info);
+    envoy_log_error!(
+      "Captured backtrace: {:?}",
+      std::backtrace::Backtrace::capture()
+    );
+  }));
+
   // Envoy's lb_policy_config Any with a custom @type is silently stripped
   // (no registered descriptor), so _config is always empty in practice. The
   // LB reads its config from an out-of-band file instead.
@@ -34,6 +43,7 @@ fn new_lb_config(
   let lb_stats = LbStats::register(&*envoy_lb_config);
 
   Some(Box::new(PrequalLbConfig {
+    envoy_lb_config: envoy_lb_config.clone(),
     probe_pool: Arc::new(Mutex::new(ProbePool::new(
       lb_config.effective_pool_size(),
       Duration::from_millis(lb_config.effective_max_age_ms()),
@@ -44,18 +54,19 @@ fn new_lb_config(
       lb_config.effective_window_size(),
       lb_config.effective_q_rif(),
     ))),
-    lb_config,
+    lb_config: Arc::new(lb_config),
     lb_stats,
-    recorder: Arc::new(Mutex::new(Recorder::new(envoy_lb_config))),
+    recorder: Arc::new(Mutex::new(Recorder::new(envoy_lb_config.clone()))),
   }))
 }
 
 declare_load_balancer_init_functions!(program_init, new_lb_config);
 
 struct PrequalLbConfig {
+  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
+  lb_config: Arc<LbConfig>,
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
-  lb_config: LbConfig,
   lb_stats: Option<Arc<LbStats>>,
   recorder: Arc<Mutex<Recorder>>,
 }
@@ -69,6 +80,8 @@ impl LoadBalancerConfig for PrequalLbConfig {
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), probe_rate);
 
     Box::new(PrequalLoadBalancer {
+      envoy_lb_config: self.envoy_lb_config.clone(),
+      lb_config: self.lb_config.clone(),
       probe_pool: self.probe_pool.clone(),
       rif_distribution: self.rif_distribution.clone(),
       prober_state: ProberState::new(),
@@ -80,6 +93,8 @@ impl LoadBalancerConfig for PrequalLbConfig {
 }
 
 struct PrequalLoadBalancer {
+  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
+  lb_config: Arc<LbConfig>,
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober_state: ProberState,
@@ -88,14 +103,70 @@ struct PrequalLoadBalancer {
   recorder: Arc<Mutex<Recorder>>,
 }
 
-fn backup_selection(healthy_host_count: usize, recorder: &mut Recorder) -> u32 {
-  let selected = rand::rng().random_range(0 .. healthy_host_count) as u32;
-  recorder.record_random_fallback(selected);
-  selected
-}
-
 impl LoadBalancer for PrequalLoadBalancer {
   fn choose_host(&mut self, envoy_lb: &dyn EnvoyLoadBalancer) -> Option<HostSelection> {
+    // Envoy has a safety net for LB panics around the rust dynamic module, however all it does is
+    // log and abort. We want to prevent aborting. Envoy has a nice CatchUnwind module, but its not
+    // implemented for LBs (yet?). So we resort to std::panic::catch_unwind.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      self.choose_host_could_panic(envoy_lb)
+    }))
+    .unwrap_or_else(|_| {
+      // Rust guaranties memory safety, but logical invariants may be broken. Safest option is to
+      // reconstruct everything. This will introduce a cold start, but will allow Envoy to continue
+      // instead of aborting. Typically, the passed object is forgotten instead of destructed. This
+      // however causes a memory leak, and since none of our destructors should be able to throw, we
+      // destruct instead.
+
+      envoy_log_warn!("Attempting to recover from panic using unwinding. Cold start may ensue.");
+
+      // Try to obtain every lock
+      let mut rec_guard = self.recorder.lock();
+      let mut pool_guard = self.probe_pool.lock();
+      let mut rif_guard = self.rif_distribution.lock();
+
+      // Recreate everything from scratch
+      *rec_guard = Recorder::new(self.envoy_lb_config.clone());
+      *pool_guard = ProbePool::new(
+        self.lb_config.effective_pool_size(),
+        Duration::from_millis(self.lb_config.effective_max_age_ms()),
+        self.lb_config.effective_reuse_delta(),
+        self.lb_config.effective_r_remove(),
+      );
+      *rif_guard = RifDistribution::new(
+        self.lb_config.effective_window_size(),
+        self.lb_config.effective_q_rif(),
+      );
+      self.prober_state = ProberState::new();
+
+      // Record this recovery in the metrics, this should be safe because we aren't committing.
+      rec_guard.record_recovery_from_panic();
+
+      // Return none, this selection failed
+      None
+    })
+  }
+
+  fn on_host_membership_update(
+    &mut self,
+    envoy_lb: &dyn EnvoyLoadBalancer,
+    _num_hosts_added: usize,
+    _num_hosts_removed: usize,
+  ) {
+    self
+      .probe_pool
+      .lock()
+      .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
+  }
+}
+impl PrequalLoadBalancer {
+  fn backup_selection(&self, healthy_host_count: usize, recorder: &mut Recorder) -> u32 {
+    let selected = rand::rng().random_range(0 .. healthy_host_count) as u32;
+    recorder.record_random_fallback(selected);
+    selected
+  }
+
+  fn choose_host_could_panic(&mut self, envoy_lb: &dyn EnvoyLoadBalancer) -> Option<HostSelection> {
     let t0 = Instant::now();
 
     let healthy_host_count = envoy_lb.get_healthy_hosts_count(0);
@@ -122,9 +193,9 @@ impl LoadBalancer for PrequalLoadBalancer {
     let selected_index = if pool.len() >= 2 {
       pool
         .select_replica(Instant::now(), rif_threshold, &mut *rec)
-        .unwrap_or_else(|| backup_selection(healthy_host_count, &mut rec))
+        .unwrap_or_else(|| self.backup_selection(healthy_host_count, &mut rec))
     } else {
-      backup_selection(healthy_host_count, &mut rec)
+      self.backup_selection(healthy_host_count, &mut rec)
     };
     drop(pool);
 
@@ -135,17 +206,5 @@ impl LoadBalancer for PrequalLoadBalancer {
     rec.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
 
     Some(HostSelection::at_default_priority(selected_index))
-  }
-
-  fn on_host_membership_update(
-    &mut self,
-    envoy_lb: &dyn EnvoyLoadBalancer,
-    _num_hosts_added: usize,
-    _num_hosts_removed: usize,
-  ) {
-    self
-      .probe_pool
-      .lock()
-      .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
   }
 }

@@ -52,6 +52,7 @@ pub struct PoolStats {
 
 /// Envoy stat handles for the Prequal LB, all namespaced `prequal_lb_*`.
 pub struct LbStats {
+  pub recovered_panics: EnvoyCounterId, // Can be refactored later to be part of something
   pub probe: ProbeStats,
   pub select: SelectStats,
   pub evict: EvictStats,
@@ -83,6 +84,7 @@ impl LbStats {
     };
 
     Some(Arc::new(Self {
+      recovered_panics: counter("recovered_panics")?,
       probe: ProbeStats {
         sent: counter_vec("probes_sent")?,
         ok: counter_vec("probes_ok")?,
@@ -194,6 +196,8 @@ fn hist(envoy_lb_config: &dyn EnvoyLbConfig, hist: EnvoyHistogramId, samples: &m
 
 pub struct Recorder {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
+
+  recovered_panics: u64,
 
   // Probe stats
   pub sent: Vec<u64>,    // Indexed by replica idx
@@ -314,6 +318,8 @@ impl Recorder {
     Self {
       envoy_lb_config,
 
+      recovered_panics: 0,
+
       // Probe stats
       sent: Vec::new(),
       ok: Vec::new(),
@@ -355,6 +361,10 @@ impl Recorder {
     self.selected.resize(size, 0);
   }
 
+  pub fn record_recovery_from_panic(&mut self) {
+    self.recovered_panics += 1;
+   }
+
   /// Records a uniform-random fallback selection.
   pub fn record_random_fallback(&mut self, selected: u32) {
     self.random_fallback += 1;
@@ -384,6 +394,12 @@ impl Recorder {
           .unwrap_or_else(|| String::from("Unknown"))
       })
       .collect::<Vec<String>>();
+
+    inc(
+      cfg,
+      stat.recovered_panics,
+      &mut self.recovered_panics,
+    );
 
     // Probe stats
     for (idx, addr) in addresses.iter().enumerate() {
