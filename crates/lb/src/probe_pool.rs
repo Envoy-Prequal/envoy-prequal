@@ -80,11 +80,14 @@ impl ProbePool {
   /// - `max_size` is greater than 0
   /// - `max_age` is greater than 0
   /// - `reuse_delta` is greater than or equal to -1
-  /// - `b_reuse` is finite and greater than or equal to 1.0
   /// - `r_remove` is finite and greater than or equal to 0
   ///
   /// This method never panics
   pub fn new(max_size: usize, max_age: Duration, reuse_delta: f32, r_remove: f32) -> Self {
+    debug_assert!(max_size > 0);
+    debug_assert!(max_age > Duration::ZERO);
+    debug_assert!(reuse_delta.is_finite() && reuse_delta >= -1.0);
+    debug_assert!(r_remove.is_finite() && r_remove >= 0.0);
     Self {
       entries: Vec::with_capacity(max_size),
       max_size,
@@ -107,16 +110,17 @@ impl ProbePool {
   /// r_remove))`
   ///
   /// Preconditions:
-  /// - `probe_rate` is finite and greater than 0
+  /// - `probe_rate` is finite and greater than or equal to 0
   ///
   /// Postconditions:
   /// - `b_reuse` is finite and 1.0 <= b_reuse <= f32::MAX
   ///
   /// This method never panics.
   pub fn refresh_b_reuse(&mut self, num_replicas: usize, probe_rate: f64) {
+    debug_assert!(probe_rate.is_finite() && probe_rate >= 0.0);
     let denominator =
       (1.0 - self.max_size as f64 / num_replicas as f64) * probe_rate - self.r_remove as f64;
-    if denominator <= 0.01 {
+    if denominator.is_nan() || denominator <= 0.01 {
       envoy_log_warn!(
         "Calculated b_reuse is very big or infinite, decrease r_remove, increase probe rate, \
          reduce pool size, or increase num_replicas if this is unintended."
@@ -137,6 +141,7 @@ impl ProbePool {
   ///
   /// This method never panics
   pub fn set_b_reuse(&mut self, b_reuse: f32) {
+    debug_assert!(b_reuse.is_finite() && b_reuse >= 1.0);
     self.b_reuse = b_reuse;
   }
 
@@ -189,6 +194,7 @@ impl ProbePool {
   ///
   /// This method never panics so long as `impl PoolRecorder` never panics.
   fn mark_used(&mut self, pos: usize, recorder: &mut impl PoolRecorder) {
+    debug_assert!(pos < self.entries.len());
     let entry = &mut self.entries[pos];
 
     if entry.uses_left <= 1 {
@@ -364,6 +370,7 @@ impl ProbePool {
   ///
   /// This method never panics so long as `impl PoolRecorder` never panics.
   fn remove_worst_hcl(&mut self, rif_threshold: u32, recorder: &mut impl PoolRecorder) {
+    debug_assert!(!self.entries.is_empty());
     let (pos, hcl_classification) = self.select_by_inverse_hcl(rif_threshold, recorder);
     recorder.record_worst_eviction(hcl_classification);
     self.entries.swap_remove(pos);
@@ -379,6 +386,7 @@ impl ProbePool {
   ///
   /// This method never panics so long as `impl PoolRecorder` never panics.
   fn partition_cold_hot(&mut self, rif_threshold: u32, recorder: &mut impl PoolRecorder) -> usize {
+    debug_assert!(!self.entries.is_empty());
     let mut boundary_index = 0;
     let mut upper = self.entries.len() - 1;
     loop {
@@ -413,6 +421,7 @@ impl ProbePool {
     rif_threshold: u32,
     recorder: &mut impl PoolRecorder,
   ) -> (usize, HclClassification) {
+    debug_assert!(!self.entries.is_empty());
     let boundary_index = self.partition_cold_hot(rif_threshold, recorder);
 
     if boundary_index == 0 {
@@ -447,6 +456,7 @@ impl ProbePool {
     rif_threshold: u32,
     recorder: &mut impl PoolRecorder,
   ) -> (usize, HclClassification) {
+    debug_assert!(!self.entries.is_empty());
     let boundary_index = self.partition_cold_hot(rif_threshold, recorder);
 
     if boundary_index < self.entries.len() {

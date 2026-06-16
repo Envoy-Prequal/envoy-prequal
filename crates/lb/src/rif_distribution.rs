@@ -8,6 +8,7 @@ use statrs::distribution::{ContinuousCDF, Normal};
 ///
 /// This method never panics
 fn icdf_standard_normal(quantile: f64) -> f64 {
+  debug_assert!(0.0 <= quantile && quantile <= 1.0);
   Normal::new(0.0, 1.0).unwrap().inverse_cdf(quantile)
 }
 
@@ -43,6 +44,8 @@ impl RifDistribution {
   ///
   /// This method never panics
   pub fn new(window_size: usize, q_rif: f32) -> Self {
+    debug_assert!(window_size > 0);
+    debug_assert!(0.0 <= q_rif && q_rif <= 1.0);
     Self {
       samples: vec![0; window_size],
       size: 0,
@@ -59,6 +62,7 @@ impl RifDistribution {
   ///
   /// This method never panics
   pub fn set_window_size(&mut self, window_size: usize) {
+    debug_assert!(window_size > 0);
     if window_size == self.samples.len() {
       return;
     }
@@ -92,6 +96,7 @@ impl RifDistribution {
   ///
   /// This methods never panics
   pub fn set_q_rif(&mut self, q_rif: f32) {
+    debug_assert!(0.0 <= q_rif && q_rif <= 1.0);
     self.icdf_p = icdf_standard_normal(q_rif as f64);
   }
 
