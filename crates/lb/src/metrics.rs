@@ -363,7 +363,7 @@ impl Recorder {
 
   pub fn record_recovery_from_panic(&mut self) {
     self.recovered_panics += 1;
-   }
+  }
 
   /// Records a uniform-random fallback selection.
   pub fn record_random_fallback(&mut self, selected: u32) {
@@ -395,11 +395,7 @@ impl Recorder {
       })
       .collect::<Vec<String>>();
 
-    inc(
-      cfg,
-      stat.recovered_panics,
-      &mut self.recovered_panics,
-    );
+    inc(cfg, stat.recovered_panics, &mut self.recovered_panics);
 
     // Probe stats
     for (idx, addr) in addresses.iter().enumerate() {
@@ -514,6 +510,7 @@ mod tests {
         "prequal_lb_evict_worst",
         "prequal_lb_evict_worst_cold",
         "prequal_lb_evict_worst_hot",
+        "prequal_lb_recovered_panics",
         "prequal_lb_select_hcl",
         "prequal_lb_select_hcl_cold",
         "prequal_lb_select_hcl_hot",

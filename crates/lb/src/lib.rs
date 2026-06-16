@@ -112,11 +112,11 @@ impl LoadBalancer for PrequalLoadBalancer {
       self.choose_host_could_panic(envoy_lb)
     }))
     .unwrap_or_else(|_| {
-      // Rust guaranties memory safety, but logical invariants may be broken. Safest option is to
-      // reconstruct everything. This will introduce a cold start, but will allow Envoy to continue
-      // instead of aborting. Typically, the passed object is forgotten instead of destructed. This
-      // however causes a memory leak, and since none of our destructors should be able to throw, we
-      // destruct instead.
+      // Rust guaranties memory safety even during unwind, but logical invariants may be broken.
+      // Safest option is to reconstruct everything. This will introduce a cold start, but
+      // will allow Envoy to continue instead of aborting. Typically, the passed object is
+      // forgotten instead of destructed. This however causes a memory leak, and since none of
+      // our destructors are able to throw, destruction is actually the safest option.
 
       envoy_log_warn!("Attempting to recover from panic using unwinding. Cold start may ensue.");
 
@@ -133,6 +133,7 @@ impl LoadBalancer for PrequalLoadBalancer {
         self.lb_config.effective_reuse_delta(),
         self.lb_config.effective_r_remove(),
       );
+      pool_guard.refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
       *rif_guard = RifDistribution::new(
         self.lb_config.effective_window_size(),
         self.lb_config.effective_q_rif(),
@@ -159,6 +160,7 @@ impl LoadBalancer for PrequalLoadBalancer {
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
   }
 }
+
 impl PrequalLoadBalancer {
   fn backup_selection(&self, healthy_host_count: usize, recorder: &mut Recorder) -> u32 {
     let selected = rand::rng().random_range(0 .. healthy_host_count) as u32;
