@@ -25,7 +25,7 @@ declare -A PROBES=(
 
 LOAD_RPS=${LOAD_RPS:-120}
 LOAD_DURATION=${LOAD_DURATION:-12}
-LOAD_BATCH=${LOAD_BATCH:-12}
+LOAD_BATCH=${LOAD_BATCH:-4}
 TALLY_REQUESTS=${TALLY_REQUESTS:-300}
 TALLY_CONCURRENCY=${TALLY_CONCURRENCY:-16}
 SKIP_BUILD=${SKIP_BUILD:-0}
@@ -124,7 +124,7 @@ wait_ready
 echo "stack up"
 
 echo
-echo "--- initial probe of every backend (rif near 0 before load) ---"
+echo "--- initial probe of every backend (rif near 0 before load, rif=0 means no data yet for successful response) ---"
 probe_all
 
 echo
@@ -145,14 +145,23 @@ echo "--- selection tally: ${TALLY_REQUESTS} /work via ingress (concurrency ${TA
 tally_file=$(mktemp)
 # Fire TALLY_REQUESTS copies of the URL through xargs (-n1 = one per curl,
 # -P = parallel). Each /work response is JSON without a trailing newline, so
-# `-w '\n'` separates them; otherwise parallel responses concatenate into one
-# line and only the last hostname survives the extraction.
+# `-w '\n'` separates them. Parallel curls share one stdout pipe, so responses
+# can still interleave mid-line; `grep -o` emits *every* hostname match on a
+# line (a greedy sed capture would keep only the last and silently drop the
+# rest), so merged lines no longer lose counts. Failed/timed-out curls still
+# produce no line — that gap is the only legitimate shortfall from
+# TALLY_REQUESTS, and we report it below.
 yes "$INGRESS" | head -n "$TALLY_REQUESTS" \
   | xargs -P "$TALLY_CONCURRENCY" -n1 curl -fsS --max-time 10 -w '\n' \
-  | sed -n 's/.*"hostname":"\([^"]*\)".*/\1/p' > "$tally_file" || true
+  | grep -o '"hostname":"[^"]*"' | sed 's/.*:"//;s/"$//' > "$tally_file" || true
 
 echo "requests served per backend (fewer to the hot 'slow' replica = LB working):"
+echo "  (steady-state, this tally phase only; the LB stats below count all phases)"
 sort "$tally_file" | uniq -c | sort -rn | sed 's/^/  /'
+tally_total=$(wc -l < "$tally_file" | tr -d ' ')
+tally_lost=$(( TALLY_REQUESTS - tally_total ))
+printf '  %-7s %d / %d counted (%d unaccounted: curl failures/timeouts)\n' \
+  'total:' "$tally_total" "$TALLY_REQUESTS" "$tally_lost"
 rm -f "$tally_file"
 
 echo
@@ -160,6 +169,67 @@ echo
 echo "--- waiting 6s for ingress stats flush ---"
 sleep 6
 echo "--- ingress LB stats (prequal_lb_*) ---"
-curl -fsS "$LB_STATS" 2>/dev/null \
-  | grep -E 'prequal_lb_(select_selected|select_hcl|select_random_fallback|pool_size|rif_threshold)' \
-  | sed 's/^/  /' || true
+# Raw Prometheus dump is noisy (HELP/TYPE lines, long metric names). Pull the
+# counters/gauges into shell vars and print a compact table instead.
+#
+# COUNTER SEMANTICS — why selects_total >> TALLY_REQUESTS:
+#   select_* counters are cumulative over the whole process lifetime (never
+#   reset) and cover every /work request across THREE phases:
+#     1. wait_ready  - readiness pokes at /work (small, ~10-15)
+#     2. load phase  - LOAD_RPS x LOAD_DURATION *nominal*; bash overhead
+#                      (subshell spawn, date +%s 1s granularity) delivers
+#                      ~70-80% of nominal — e.g. 120 rps x 12 s = 1440
+#                      nominal but ~1000-1170 actual requests.
+#     3. tally       - TALLY_REQUESTS (the only phase reflected in the tally above)
+#   sel_total = hcl + rand; every choose_host() takes exactly one branch so
+#   hcl + rand = every routed /work, nothing double-counted, nothing missed.
+#   PReQuaL's own probe RPCs are a SEPARATE code path and do NOT bump these
+#   counters. Compare per-replica RATIOS (%), not absolute counts.
+stats_raw=$(curl -fsS "$LB_STATS" 2>/dev/null || true)
+# val <metric-suffix> -> scalar value, or empty if absent. The real metric name
+# carries the `envoy_dynamicmodulescustom_` prefix and an empty `{}` label set,
+# e.g. `envoy_..._prequal_lb_select_hcl{} 559`; strip the braces and anchor on
+# `prequal_lb_<suffix>$` so select_hcl doesn't also match select_hcl_cold.
+val() {
+  awk -v m="prequal_lb_$1" '{ n=$1; sub(/\{.*/, "", n) }
+                             n ~ (m "$") { print $2; exit }' <<<"$stats_raw"
+}
+hcl=$(val select_hcl);            hcl=${hcl:-0}
+hcl_cold=$(val select_hcl_cold);  hcl_cold=${hcl_cold:-0}
+hcl_hot=$(val select_hcl_hot);    hcl_hot=${hcl_hot:-0}
+rand=$(val select_random_fallback); rand=${rand:-0}
+pool=$(val pool_size);            pool=${pool:-0}
+pool_cold=$(val pool_size_cold);  pool_cold=${pool_cold:-0}
+pool_hot=$(val pool_size_hot);    pool_hot=${pool_hot:-0}
+rif=$(val rif_threshold);         rif=${rif:-0}
+sel_total=$(( hcl + rand ))
+echo "  (cumulative over wait_ready + load + tally phases; NOT just the ${TALLY_REQUESTS} tally"
+echo "   above. probe RPCs do NOT count here. compare RATIOS, not absolute counts.)"
+printf '  %-18s %s   (hcl %s | random_fallback %s)\n' 'selects total' "$sel_total" "$hcl" "$rand"
+printf '  %-18s %s / %s\n' 'hcl cold/hot' "$hcl_cold" "$hcl_hot"
+printf '  %-18s %s  (cold %s | hot %s)\n' 'pool size' "$pool" "$pool_cold" "$pool_hot"
+printf '  %-18s %s\n' 'rif_threshold' "$rif"
+echo '  per-replica selected (count | share of selects total):'
+# Build an IP->hostname map from docker inspect while the stack is still up.
+# Format: "IP hostname" per line, one entry per backend container.
+ip_map=$(docker compose ps -q 2>/dev/null \
+  | xargs -r docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}} {{.Config.Hostname}}' \
+  2>/dev/null || true)
+# Rewrite `..._select_selected{replica="IP:PORT"} N` -> `    hostname/IP:PORT  N  (P%)`.
+# sed extracts IP:PORT + count; awk resolves the IP against ip_map for display.
+grep 'prequal_lb_select_selected{replica=' <<<"$stats_raw" \
+  | sed -n 's/.*replica="\([^"]*\)"} \(.*\)/\1 \2/p' | sort \
+  | awk -v tot="$sel_total" -v map="$ip_map" '
+      BEGIN {
+        n = split(map, rows, "\n")
+        for (i = 1; i <= n; i++) {
+          split(rows[i], f, " ")
+          if (f[1] != "") ip2host[f[1]] = f[2]
+        }
+      }
+      {
+        ip = $1; sub(/:.*/, "", ip)
+        label = (ip in ip2host) ? ip2host[ip] " (" $1 ")" : $1
+        pct = tot > 0 ? 100*$2/tot : 0
+        printf "    %-30s %6d  (%4.1f%%)\n", label, $2, pct
+      }'
