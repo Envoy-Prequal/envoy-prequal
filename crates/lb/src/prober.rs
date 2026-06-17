@@ -216,7 +216,9 @@ mod tests {
       0.5,
     )));
     let rif_distribution = Arc::new(Mutex::new(RifDistribution::new(10, 0.5)));
-    let recorder = Arc::new(Mutex::new(Recorder::new(Arc::new(MockEnvoyLbConfig::new()))));
+    let recorder = Arc::new(Mutex::new(Recorder::new(
+      Arc::new(MockEnvoyLbConfig::new()),
+    )));
     let prober = Prober::new(1.0, probe_pool.clone(), rif_distribution.clone(), recorder);
     assert_eq!(prober.probe_rate_remainder, 0.0);
     assert_eq!(prober.probe_rate, 1.0);
