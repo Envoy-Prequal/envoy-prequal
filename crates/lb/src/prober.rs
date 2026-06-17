@@ -2,11 +2,12 @@ use crate::metrics::{ProbeRecorder, Recorder};
 use crate::probe_pool::{ProbeEntry, ProbePool};
 use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
+use parking_lot::Mutex;
 use prequal_common::ProbePayload;
 use rand::rngs::ThreadRng;
 use rand::seq::index::sample;
 use reqwest::Client;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::task::JoinSet;
@@ -133,10 +134,7 @@ impl Prober {
     let mut probes = JoinSet::<(Replica, Result<ProbeResult, ProbeError>)>::new();
 
     for replica in replicas {
-      recorder
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .record_probe_sent(replica.index as u32);
+      recorder.lock().record_probe_sent(replica.index as u32);
 
       probes.spawn(async move {
         let result = Self::send_probe(&replica).await;
@@ -157,18 +155,14 @@ impl Prober {
             probe_result.arrived_at,
           );
 
-          if let Ok(mut distribution) = rif_distribution.lock() {
-            distribution.push(probe_result.rif as u32);
-          }
+          rif_distribution.lock().push(probe_result.rif as u32);
 
-          let mut rec = recorder.lock().unwrap_or_else(PoisonError::into_inner);
-          if let Ok(mut pool) = probe_pool.lock() {
-            pool.push(entry, &mut *rec);
-          }
+          let mut rec = recorder.lock();
+          probe_pool.lock().push(entry, &mut *rec);
           rec.record_probe_ok(replica.index as u32, probe_result.rtt_us);
         },
         Err(err) => {
-          let mut rec = recorder.lock().unwrap_or_else(PoisonError::into_inner);
+          let mut rec = recorder.lock();
           if let ProbeError::Http(e) = err
             && e.is_timeout()
           {

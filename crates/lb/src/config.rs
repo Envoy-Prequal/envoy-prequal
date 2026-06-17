@@ -3,8 +3,7 @@
 //! Path comes from PREQUAL_CONFIG_PATH env var, defaulting to
 //! /etc/envoy/prequal.json. Missing file or parse errors fall back to the
 //! paper-recommended defaults (with an stderr line so the operator notices).
-
-use envoy_proxy_dynamic_modules_rust_sdk::envoy_log_warn;
+use envoy_proxy_dynamic_modules_rust_sdk::{envoy_log_critical, envoy_log_error, envoy_log_warn};
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,107 +28,147 @@ pub struct PrequalLbConfig {
 }
 
 impl PrequalLbConfig {
+  /// Get the configured q_rif value, or the default if it was not configured.
+  ///
+  /// This method never panics
   pub fn effective_q_rif(&self) -> f32 {
     self.q_rif.unwrap_or(DEFAULT_Q_RIF)
   }
+
+  /// Get the configured probe rate, or the default if it was not configured.
+  ///
+  /// This method never panics
   pub fn effective_probe_rate(&self) -> f32 {
     self.probe_rate.unwrap_or(DEFAULT_PROBE_RATE)
   }
+
+  /// Get the configured pool size, or the default if it was not configured.
+  ///
+  /// This method never panics
   pub fn effective_pool_size(&self) -> usize {
     self.pool_size.unwrap_or(DEFAULT_POOL_SIZE) as usize
   }
+
+  /// Get the configured max age, or the default if it was not configured.
+  ///
+  /// This method never panics
   pub fn effective_max_age_ms(&self) -> u64 {
     self.max_age_ms.unwrap_or(DEFAULT_MAX_AGE_MS) as u64
   }
+
+  /// Get the configured rif distribution window size, or the default if it was not configured.
+  ///
+  /// This method never panics
   pub fn effective_window_size(&self) -> usize {
     self.rif_distribution_window.unwrap_or(100) as usize
   }
+
+  /// Get the configured r_remove value, or the default if it was not configured.
+  ///
+  /// This method never panics
   pub fn effective_r_remove(&self) -> f32 {
     self.r_remove.unwrap_or(DEFAULT_R_REMOVE)
   }
+
+  /// Get the configured reuse delta value, or the default if it was not configured.
+  ///
+  /// This method never panics
   pub fn effective_reuse_delta(&self) -> f32 {
     self.reuse_delta.unwrap_or(DEFAULT_REUSE_DELTA)
   }
-  pub fn validate(&self) -> Result<(), String> {
-    if let Some(q) = self.q_rif
-      && (!q.is_finite() || !(0.0 ..= 1.0).contains(&q))
-    {
-      return Err(format!(
+
+  /// Validate the config values, ensuring each value is within permitted range. Returns a unit as
+  /// Ok if all values are valid, or a vector of error strings for each invalid value.
+  ///
+  /// This method never panics
+  pub fn validate(&self) -> Result<(), Vec<String>> {
+    let mut errs = Vec::<String>::new();
+
+    let q_rif = self.effective_q_rif();
+    if !q_rif.is_finite() || !(0.0 ..= 1.0).contains(&q_rif) {
+      errs.push(format!(
         "q_rif {} out of range or not finite (expected 0.0..=1.0)",
-        q
+        q_rif
       ));
     }
-    if let Some(p) = self.probe_rate
-      && (!p.is_finite() || p < 0.0)
-    {
-      return Err(format!("probe_rate {} must be finite and >= 0.0", p));
+
+    let probe_rate = self.effective_probe_rate();
+    if !probe_rate.is_finite() || probe_rate < 0.0 {
+      errs.push(format!(
+        "probe_rate {} must be finite and >= 0.0",
+        probe_rate
+      ));
     }
-    if let Some(sz) = self.pool_size
-      && sz == 0
-    {
-      return Err(format!("pool_size {} out of allowed range.", sz));
+
+    let pool_size = self.effective_pool_size();
+    if pool_size == 0 {
+      errs.push(format!("pool_size {} out of allowed range.", pool_size));
     }
-    if let Some(ms) = self.max_age_ms
-      && ms == 0
-    {
-      return Err("max_age_ms cannot be zero".to_string());
+
+    let max_age_ms = self.effective_max_age_ms();
+    if max_age_ms == 0 {
+      errs.push("max_age_ms cannot be zero".to_string());
     }
-    if let Some(w) = self.rif_distribution_window
-      && w == 0
-    {
-      return Err("rif_distribution_window cannot be zero".to_string());
+
+    let rif_distribution_window = self.effective_window_size();
+    if rif_distribution_window == 0 {
+      errs.push("rif_distribution_window cannot be zero".to_string());
     }
-    if let Some(r) = self.r_remove
-      && (!r.is_finite() || r < 0.0)
-    {
-      return Err(format!("r_remove {} must be finite and >= 0.0", r));
+
+    let r_remove = self.effective_r_remove();
+    if !r_remove.is_finite() || r_remove < 0.0 {
+      errs.push(format!("r_remove {} must be finite and >= 0.0", r_remove));
     }
-    if let Some(rd) = self.reuse_delta
-      && (!rd.is_finite() || rd < -1.0)
-    {
-      return Err(format!("reuse_delta {} must be finite and >= -1.0;", rd));
+
+    let reuse_delta = self.effective_reuse_delta();
+    if !reuse_delta.is_finite() || reuse_delta < -1.0 {
+      errs.push(format!(
+        "reuse_delta {} must be finite and >= -1.0;",
+        reuse_delta
+      ));
     }
-    Ok(())
+
+    if errs.is_empty() { Ok(()) } else { Err(errs) }
   }
 }
 
-pub fn load() -> PrequalLbConfig {
+/// Load the prequal config from the path specified in `PREQUAL_CONFIG_PATH`, or
+/// `/etc/envoy/prequal.json` if the env var is not set. If the file is missing or cannot be read,
+/// or any of its parameters are missing, default values are returned.
+///
+/// The config is validated, and returned if this passes. Otherwise `None` is returned.
+///
+/// This method never panics.
+pub fn load() -> Option<PrequalLbConfig> {
   let path: PathBuf = std::env::var_os("PREQUAL_CONFIG_PATH")
     .map(PathBuf::from)
     .unwrap_or_else(|| PathBuf::from("/etc/envoy/prequal.json"));
-  load_from(&path)
+
+  let config = load_from(&path);
+  match config.validate() {
+    Ok(()) => Some(config),
+    Err(errs) => {
+      for e in errs {
+        envoy_log_critical!("Invalid config in: {}", e);
+      }
+      None
+    },
+  }
 }
 
+/// This method never panics.
 fn load_from(path: &Path) -> PrequalLbConfig {
   let bytes = match fs::read(path) {
     Ok(b) => b,
     Err(e) => {
-      envoy_log_warn!(
-        "prequal-lb: cannot read {} ({e}); using defaults",
-        path.display()
-      );
+      envoy_log_warn!("Cannot read {} ({e}); using defaults", path.display());
       return PrequalLbConfig::default();
     },
   };
-  match serde_json::from_slice(&bytes) {
-    Ok(cfg) => {
-      let cfg: PrequalLbConfig = cfg;
-      if let Err(e) = cfg.validate() {
-        envoy_log_warn!(
-          "prequal-lb: invalid config in {}: {}; using defaults",
-          path.display(),
-          e
-        );
-        PrequalLbConfig::default()
-      } else {
-        cfg
-      }
-    },
+  match serde_json::from_slice::<PrequalLbConfig>(&bytes) {
+    Ok(cfg) => cfg,
     Err(e) => {
-      envoy_log_warn!(
-        "prequal-lb: failed to parse {} ({e}); using defaults",
-        path.display()
-      );
+      envoy_log_error!("Failed to parse {} ({e}); using defaults", path.display());
       PrequalLbConfig::default()
     },
   }
@@ -172,7 +211,7 @@ mod tests {
   fn garbage_json_falls_back_to_defaults() {
     let p = write_tmp("garbage", "not json at all");
     let c = load_from(&p);
-    assert_eq!(c.effective_pool_size(), 16);
+    assert_eq!(c.effective_pool_size(), DEFAULT_POOL_SIZE as usize);
     let _ = fs::remove_file(&p);
   }
 
@@ -186,39 +225,58 @@ mod tests {
   }
 
   #[test]
-  fn validate_invalid_q_rif_falls_back_to_defaults() {
-    let p = write_tmp("bad_q", r#"{"q_rif":1.5}"#);
-    let c = load_from(&p);
-    assert_eq!(c.effective_q_rif(), DEFAULT_Q_RIF);
-    let _ = fs::remove_file(&p);
+  fn validate_defaults_accepted() {
+    let config = PrequalLbConfig::default();
+    assert!(config.validate().is_ok());
   }
 
   #[test]
-  fn validate_negative_probe_rate_falls_back_to_defaults() {
-    let p = write_tmp("bad_probe_rate", r#"{"probe_rate":-1.0}"#);
-    let c = load_from(&p);
-    assert_eq!(c.effective_probe_rate(), DEFAULT_PROBE_RATE);
-    let _ = fs::remove_file(&p);
+  fn validate_boundary_values_below_are_accepted() {
+    let config = PrequalLbConfig {
+      q_rif: Some(0.0),
+      probe_rate: Some(0.0),
+      pool_size: Some(1),
+      max_age_ms: Some(1),
+      rif_distribution_window: Some(1),
+      r_remove: Some(0.0),
+      reuse_delta: Some(-1.0),
+    };
+    assert!(config.validate().is_ok());
+  }
+
+  #[test]
+  fn validate_boundary_values_above_are_accepted() {
+    let config = PrequalLbConfig {
+      q_rif: Some(1.0),
+      ..Default::default()
+    };
+    assert!(config.validate().is_ok());
+  }
+
+  #[test]
+  fn validate_invalid_q_rif_rejected() {
+    let config = PrequalLbConfig {
+      q_rif: Some(1.5),
+      ..Default::default()
+    };
+    assert!(config.validate().is_err());
+  }
+
+  #[test]
+  fn validate_negative_probe_rate_rejected() {
+    let config = PrequalLbConfig {
+      probe_rate: Some(-1.0),
+      ..Default::default()
+    };
+    assert!(config.validate().is_err());
   }
 
   #[test]
   fn validate_zero_pool_size_rejected() {
-    let p = write_tmp("bad_pool", r#"{"pool_size":0}"#);
-    let c = load_from(&p);
-    assert_eq!(c.effective_pool_size(), DEFAULT_POOL_SIZE as usize);
-    let _ = fs::remove_file(&p);
-  }
-
-  #[test]
-  fn validate_boundary_values_are_accepted() {
-    let p = write_tmp(
-      "boundary",
-      r#"{"q_rif":0.0,"probe_rate":0.0,"pool_size":1,"max_age_ms":1,"rif_distribution_window":1,"reuse_delta":1.0,"r_remove":0.0}"#,
-    );
-    let c = load_from(&p);
-    assert!((c.effective_q_rif() - 0.0).abs() < 1e-6);
-    assert_eq!(c.effective_pool_size(), 1);
-    assert_eq!(c.effective_max_age_ms(), 1);
-    let _ = fs::remove_file(&p);
+    let config = PrequalLbConfig {
+      pool_size: Some(0),
+      ..Default::default()
+    };
+    assert!(config.validate().is_err());
   }
 }
