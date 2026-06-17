@@ -1,18 +1,19 @@
-// Needed for declare_load_balancer_init_functions
 #![allow(unpredictable_function_pointer_comparisons)]
 
 mod config;
+pub mod metrics;
 pub mod probe_pool;
 mod prober;
 mod rif_distribution;
 
 use crate::config::PrequalLbConfig as LbConfig;
+use crate::metrics::{LbStats, Recorder};
 use crate::probe_pool::ProbePool;
 use crate::prober::Prober;
 use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use rand::RngExt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 fn program_init() -> bool {
@@ -24,12 +25,14 @@ fn program_init() -> bool {
 fn new_lb_config(
   _name: &str,
   _config: &[u8],
-  _envoy_lb_config: Arc<dyn EnvoyLbConfig>,
+  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
 ) -> Option<Box<dyn LoadBalancerConfig>> {
   // Envoy's lb_policy_config Any with a custom @type is silently stripped
   // (no registered descriptor), so _config is always empty in practice. The
   // LB reads its config from an out-of-band file instead.
   let lb_config = config::load();
+  let lb_stats = LbStats::register(&*envoy_lb_config);
+
   Some(Box::new(PrequalLbConfig {
     probe_pool: Arc::new(Mutex::new(ProbePool::new(
       lb_config.effective_pool_size(),
@@ -42,6 +45,8 @@ fn new_lb_config(
       lb_config.effective_q_rif(),
     ))),
     lb_config,
+    lb_stats,
+    recorder: Arc::new(Mutex::new(Recorder::new(envoy_lb_config))),
   }))
 }
 
@@ -51,6 +56,8 @@ struct PrequalLbConfig {
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   lb_config: LbConfig,
+  lb_stats: Option<Arc<LbStats>>,
+  recorder: Arc<Mutex<Recorder>>,
 }
 
 impl LoadBalancerConfig for PrequalLbConfig {
@@ -69,8 +76,11 @@ impl LoadBalancerConfig for PrequalLbConfig {
         probe_rate,
         self.probe_pool.clone(),
         self.rif_distribution.clone(),
+        self.recorder.clone(),
       ),
       probe_rate,
+      lb_stats: self.lb_stats.clone(),
+      recorder: self.recorder.clone(),
     })
   }
 }
@@ -80,10 +90,20 @@ struct PrequalLoadBalancer {
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober: Prober,
   probe_rate: f32,
+  lb_stats: Option<Arc<LbStats>>,
+  recorder: Arc<Mutex<Recorder>>,
+}
+
+fn backup_selection(healthy_host_count: usize, recorder: &mut Recorder) -> u32 {
+  let selected = rand::rng().random_range(0 .. healthy_host_count) as u32;
+  recorder.record_random_fallback(selected);
+  selected
 }
 
 impl LoadBalancer for PrequalLoadBalancer {
   fn choose_host(&mut self, envoy_lb: &dyn EnvoyLoadBalancer) -> Option<HostSelection> {
+    let t0 = Instant::now();
+
     let healthy_host_count = envoy_lb.get_healthy_hosts_count(0);
     if healthy_host_count == 0 {
       return None;
@@ -93,15 +113,27 @@ impl LoadBalancer for PrequalLoadBalancer {
 
     // Lock acquired only temporarily, it gets unlocked immediately after this statement
     let rif_threshold = self.rif_distribution.lock().unwrap().get_rif_threshold();
-    let mut pool = self.probe_pool.lock().unwrap();
+    let mut rec = self.recorder.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut pool = self
+      .probe_pool
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner);
 
+    // Below 2 probes the pool is too empty for meaningful selection, fall back to uniform random.
     let selected_index = if pool.len() >= 2 {
       pool
-        .select_replica(Instant::now(), rif_threshold)
-        .unwrap_or_else(|| rand::rng().random_range(0 .. healthy_host_count) as u32)
+        .select_replica(Instant::now(), rif_threshold, &mut *rec)
+        .unwrap_or_else(|| backup_selection(healthy_host_count, &mut rec))
     } else {
-      rand::rng().random_range(0 .. healthy_host_count) as u32
+      backup_selection(healthy_host_count, &mut rec)
     };
+    drop(pool);
+
+    // Commit done before, so that this call is included in the measured time
+    if let Some(stats) = &self.lb_stats {
+      rec.commit_recorded(envoy_lb, stats);
+    }
+    rec.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
 
     Some(HostSelection::at_default_priority(selected_index))
   }

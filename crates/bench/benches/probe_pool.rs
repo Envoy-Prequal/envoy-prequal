@@ -1,4 +1,5 @@
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use prequal::metrics::PoolRecorder;
 use prequal::probe_pool::{ProbeEntry, ProbePool};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -12,6 +13,18 @@ struct ProbeInputs {
   rif_b: Vec<u32>,
   latency_a: Vec<u32>,
   latency_b: Vec<u32>,
+}
+
+struct DummyPoolRecorder;
+impl PoolRecorder for DummyPoolRecorder {
+  fn record_hcl_selection(&mut self, _: u32, _: prequal::probe_pool::HclClassification) {}
+  fn record_oldest_eviction(&mut self, _: u64) {}
+  fn record_worst_eviction(&mut self, _: prequal::probe_pool::HclClassification) {}
+  fn record_expired_eviction(&mut self, _: u64) {}
+  fn record_used_eviction(&mut self) {}
+  fn record_replica_removal_eviction(&mut self) {}
+  fn record_partition(&mut self, _: usize, _: usize, _: u32) {}
+  fn record_size(&mut self, _: usize) {}
 }
 
 fn generate_inputs(iterations: u64) -> ProbeInputs {
@@ -43,6 +56,7 @@ fn generate_inputs(iterations: u64) -> ProbeInputs {
 }
 
 fn exercise_probe_pool(iterations: u64, inputs: &ProbeInputs) {
+  let mut rec = DummyPoolRecorder;
   let mut pool = ProbePool::new(16, Duration::from_secs(60), 0.0, 0.5);
   pool.set_b_reuse(4.0);
   let start = Instant::now();
@@ -58,15 +72,13 @@ fn exercise_probe_pool(iterations: u64, inputs: &ProbeInputs) {
     let latency_a = inputs.latency_a[idx];
     let latency_b = inputs.latency_b[idx];
 
-    pool.push(ProbeEntry::new(replica_a, rif_a, latency_a, now));
-    pool.push(ProbeEntry::new(
-      replica_b,
-      rif_b,
-      latency_b,
-      now + Duration::from_nanos(1),
-    ));
+    pool.push(ProbeEntry::new(replica_a, rif_a, latency_a, now), &mut rec);
+    pool.push(
+      ProbeEntry::new(replica_b, rif_b, latency_b, now + Duration::from_nanos(1)),
+      &mut rec,
+    );
 
-    let picked = pool.select_replica(now, 750);
+    let picked = pool.select_replica(now, 750, &mut rec);
     black_box(picked);
   }
 }
