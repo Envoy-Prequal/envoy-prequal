@@ -51,11 +51,19 @@ impl Prober {
     }
   }
 
-  async fn send_probe(replica: &Replica) -> Result<ProbeResult, reqwest::Error> {
+  async fn send_probe(replica: &Replica) -> Result<ProbeResult, ProbeError> {
     let t0 = Instant::now();
     let url = format!("http://{}/probe", replica.address);
     let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
-    let payload: ProbePayload = response.json().await?;
+
+    let headers = response.headers();
+    let get_from_header = |header_key: &str| headers.get(header_key).and_then(|v| v.to_str().ok());
+
+    let payload = ProbePayload::from_header_values(
+      get_from_header(prequal_common::HEADER_RIF),
+      get_from_header(prequal_common::HEADER_LATENCY_US),
+    )
+    .ok_or(ProbeError::BadPayload)?;
 
     let t1 = Instant::now();
     let rtt_us = t1.duration_since(t0).as_micros() as u64;
@@ -122,7 +130,7 @@ impl Prober {
   ) {
     // Carry `Replica` with the result so a failure can be attributed to its
     // backend (reqwest::Error does not reliably hold the address).
-    let mut probes = JoinSet::<(Replica, Result<ProbeResult, reqwest::Error>)>::new();
+    let mut probes = JoinSet::<(Replica, Result<ProbeResult, ProbeError>)>::new();
 
     for replica in replicas {
       recorder
@@ -159,9 +167,11 @@ impl Prober {
           }
           rec.record_probe_ok(replica.index as u32, probe_result.rtt_us);
         },
-        Err(e) => {
+        Err(err) => {
           let mut rec = recorder.lock().unwrap_or_else(PoisonError::into_inner);
-          if e.is_timeout() {
+          if let ProbeError::Http(e) = err
+            && e.is_timeout()
+          {
             rec.record_probe_timeout(replica.index as u32);
           } else {
             rec.record_probe_failed(replica.index as u32);
@@ -184,6 +194,17 @@ struct ProbeResult {
   latency_us: u32,
   rtt_us: u64,
   arrived_at: Instant,
+}
+
+enum ProbeError {
+  Http(reqwest::Error),
+  BadPayload,
+}
+
+impl From<reqwest::Error> for ProbeError {
+  fn from(e: reqwest::Error) -> Self {
+    ProbeError::Http(e)
+  }
 }
 
 #[cfg(test)]
