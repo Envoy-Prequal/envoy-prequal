@@ -38,8 +38,8 @@ impl PrequalLbConfig {
   /// Get the configured probe rate, or the default if it was not configured.
   ///
   /// This method never panics
-  pub fn effective_probe_rate(&self) -> f32 {
-    self.probe_rate.unwrap_or(DEFAULT_PROBE_RATE)
+  pub fn effective_probe_rate(&self) -> f64 {
+    self.probe_rate.unwrap_or(DEFAULT_PROBE_RATE) as f64
   }
 
   /// Get the configured pool size, or the default if it was not configured.
@@ -85,7 +85,7 @@ impl PrequalLbConfig {
     let mut errs = Vec::<String>::new();
 
     let q_rif = self.effective_q_rif();
-    if !q_rif.is_finite() || !(0.0 ..= 1.0).contains(&q_rif) {
+    if !q_rif.is_finite() || !(0.0..=1.0).contains(&q_rif) {
       errs.push(format!(
         "q_rif {} out of range or not finite (expected 0.0..=1.0)",
         q_rif
@@ -190,7 +190,7 @@ mod tests {
   fn missing_file_uses_defaults() {
     let c = load_from(Path::new("/non/existent/path"));
     assert_eq!(c.effective_q_rif(), DEFAULT_Q_RIF);
-    assert_eq!(c.effective_probe_rate(), DEFAULT_PROBE_RATE);
+    assert_eq!(c.effective_probe_rate(), DEFAULT_PROBE_RATE as f64);
     assert_eq!(c.effective_pool_size(), DEFAULT_POOL_SIZE as usize);
     assert_eq!(c.effective_max_age_ms(), DEFAULT_MAX_AGE_MS as u64);
     assert_eq!(c.effective_r_remove(), DEFAULT_R_REMOVE);

@@ -29,8 +29,8 @@ static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
 
 /// Keeps track of the per-thread state for the prober
 pub struct Prober {
-  probe_rate: f32,
-  probe_rate_remainder: f32,
+  probe_rate: f64,
+  probe_rate_remainder: f64,
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   recorder: Arc<Mutex<Recorder>>,
@@ -38,7 +38,7 @@ pub struct Prober {
 
 impl Prober {
   pub fn new(
-    probe_rate: f32,
+    probe_rate: f64,
     probe_pool: Arc<Mutex<ProbePool>>,
     rif_distribution: Arc<Mutex<RifDistribution>>,
     recorder: Arc<Mutex<Recorder>>,

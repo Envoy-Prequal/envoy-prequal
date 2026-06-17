@@ -44,46 +44,6 @@ enum EvictionRule {
 }
 
 
-/// Pool of probe responses used by the replica selector.
-///
-/// Invariants:
-/// - `entries.len()` is less than or equal to `max_size`
-/// - `entries` contains at most one entry per replica, identified by `replica_idx`
-/// - `max_size` is greater than 0
-/// - `max_age` is greater than 0
-/// - `reuse_delta` is finite and greater than or equal to -1
-/// - `b_reuse` is finite and greater than or equal to 1.0
-/// - `b_reuse_remainder` is greater than or equal to 0 and less than 1
-/// - `r_remove` is finite and greater than or equal to 0
-/// - `r_remove_remainder` is finite and greater than or equal to 0 and less than 1
-/// - `lower_bound_received_at` is less than or equal to the `received_at` of all entries in the
-///   pool
-///
-/// `reuse_delta > 0` governs the net rate at which probes accumulate in the pool,
-/// `probe_rate` is the probing rate per query (r_probe in the paper), and
-/// `r_remove` is the configured per-query removal rate. Degenerate inputs
-/// (zero replicas, zero probe rate, or a non-positive denominator) produce
-/// non-finite intermediate values that `f64::max` resolves back to the 1.0
-/// floor.
-fn calculate_b_reuse(
-  pool_size: usize,
-  num_replicas: usize,
-  probe_rate: f32,
-  r_remove: f32,
-  reuse_delta: f32,
-) -> f32 {
-  let denominator = (1.0 - pool_size as f32 / num_replicas as f32) * probe_rate - r_remove;
-  if denominator <= 0.01 {
-    envoy_log_warn!(
-      "Calculated b_reuse is very big or infinite, decrease r_remove, increase probe rate, reduce \
-       pool size, or increase num_replicas if this is unintended."
-    );
-    return f32::MAX;
-  }
-  let b_reuse = (1.0 + reuse_delta) / denominator;
-  // Clamp to f32::MAX so it can never return infinity, which would corrupts next_budget.
-  b_reuse.clamp(1.0, f32::MAX)
-}
 
 
 // Pool of probe responses used by the replica selector.
@@ -144,15 +104,23 @@ impl ProbePool {
   /// - `b_reuse` is finite and 1.0 <= b_reuse <= f32::MAX
   ///
   /// This method never panics.
-  pub fn refresh_b_reuse(&mut self, num_replicas: usize, probe_rate: f32) {
-    self.b_reuse = calculate_b_reuse(
-      self.max_size,
-      num_replicas,
-      probe_rate,
-      self.r_remove,
-      self.reuse_delta,
-    );
+  pub fn refresh_b_reuse(&mut self, num_replicas: usize, probe_rate: f64) {
+    debug_assert!(probe_rate.is_finite() && probe_rate >= 0.0);
+    let denominator =
+      (1.0 - self.max_size as f64 / num_replicas as f64) * probe_rate - self.r_remove as f64;
+    if denominator.is_nan() || denominator <= 0.01 {
+      envoy_log_warn!(
+        "Calculated b_reuse is very big or infinite, decrease r_remove, increase probe rate, \
+         reduce pool size, or increase num_replicas if this is unintended."
+      );
+      self.b_reuse = f32::MAX;
+      return;
+    }
+    let b_reuse = (1.0 + self.reuse_delta as f64) / denominator;
+    // Clamp to f32::MAX so it can never return infinity, which would corrupts next_budget.
+    self.b_reuse = b_reuse.max(1.0).min(f32::MAX as f64) as f32;
   }
+
 
   /// Useful method for testing scenarios, to set b_reuse explicitly without calling
   /// `refresh_b_reuse`.

@@ -21,7 +21,6 @@ fn program_init() -> bool {
   true
 }
 
-
 fn new_lb_config(
   _name: &str,
   _config: &[u8],
@@ -105,7 +104,7 @@ struct PrequalLoadBalancer {
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober: Prober,
-  probe_rate: f32,
+  probe_rate: f64,
   lb_stats: Option<Arc<LbStats>>,
   recorder: Arc<Mutex<Recorder>>,
 }
@@ -175,7 +174,7 @@ impl LoadBalancer for PrequalLoadBalancer {
 
 impl PrequalLoadBalancer {
   fn backup_selection(&self, healthy_host_count: usize, recorder: &mut Recorder) -> u32 {
-    let selected = rand::rng().random_range(0 .. healthy_host_count) as u32;
+    let selected = rand::rng().random_range(0..healthy_host_count) as u32;
     recorder.record_random_fallback(selected);
     selected
   }
