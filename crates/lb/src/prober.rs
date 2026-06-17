@@ -53,6 +53,17 @@ struct ProbeResult {
   arrived_at: Instant,
 }
 
+enum ProbeError {
+  Http(reqwest::Error),
+  BadPayload,
+}
+
+impl From<reqwest::Error> for ProbeError {
+  fn from(e: reqwest::Error) -> Self {
+    ProbeError::Http(e)
+  }
+}
+
 /// Uses a separate thread to send probes to replicas
 pub fn send_probes(
   envoy_lb: &dyn EnvoyLoadBalancer,
@@ -115,7 +126,7 @@ async fn send_probes_and_update_pool(
 ) -> () {
   // Carry `Replica` with the result so a failure can be attributed to its
   // backend (reqwest::Error does not reliably hold the address).
-  let mut probes = JoinSet::<(Replica, Result<ProbeResult, Option<reqwest::Error>>)>::new();
+  let mut probes = JoinSet::<(Replica, Result<ProbeResult, ProbeError>)>::new();
 
   for replica in replicas {
     recorder
@@ -155,7 +166,7 @@ async fn send_probes_and_update_pool(
         rec.record_probe_ok(replica.index as u32, probe_result.rtt_us);
       },
       Err(err) => {
-        if let Some(e) = err
+        if let ProbeError::Http(e) = err
           && e.is_timeout()
         {
           recorder
@@ -173,7 +184,7 @@ async fn send_probes_and_update_pool(
   }
 }
 
-async fn send_probe(replica: &Replica) -> Result<ProbeResult, Option<reqwest::Error>> {
+async fn send_probe(replica: &Replica) -> Result<ProbeResult, ProbeError> {
   let t0 = Instant::now();
   let url = format!("http://{}/probe", replica.address);
   let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
@@ -185,7 +196,7 @@ async fn send_probe(replica: &Replica) -> Result<ProbeResult, Option<reqwest::Er
     get_from_header(prequal_common::HEADER_RIF),
     get_from_header(prequal_common::HEADER_LATENCY_US),
   )
-  .ok_or_else(|| None)?;
+  .ok_or(ProbeError::BadPayload)?;
 
   let t1 = Instant::now();
   let rtt_us = t1.duration_since(t0).as_micros() as u64;
