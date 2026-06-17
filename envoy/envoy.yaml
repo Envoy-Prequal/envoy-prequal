@@ -1,11 +1,3 @@
-dynamic_resources:
-  cds_config:
-    path_config_source:
-      path: /etc/envoy/cds.yaml
-      watched_directory:
-        path: /etc/envoy
-    resource_api_version: V3
-
 static_resources:
   listeners:
     - name: listener_0
@@ -34,6 +26,31 @@ static_resources:
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+      
+  clusters:
+    - name: backend
+      connect_timeout: 1s
+      type: STRICT_DNS
+      dns_lookup_family: V4_ONLY
+      load_balancing_policy:
+        policies:
+          - typed_extension_config:
+              name: envoy.load_balancing_policies.dynamic_modules
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.dynamic_modules.v3.DynamicModulesLoadBalancerConfig
+                dynamic_module_config:
+                  name: prequal
+                lb_policy_name: prequal
+      load_assignment:
+        cluster_name: backend
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: service
+                      port_value: 3000
+
 
 admin:
   access_log_path: /tmp/envoy_admin_access.log
