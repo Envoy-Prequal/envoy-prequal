@@ -45,7 +45,6 @@ enum EvictionRule {
 
 
 
-
 // Pool of probe responses used by the replica selector.
 
 pub struct ProbePool {

@@ -174,7 +174,7 @@ impl LoadBalancer for PrequalLoadBalancer {
 
 impl PrequalLoadBalancer {
   fn backup_selection(&self, healthy_host_count: usize, recorder: &mut Recorder) -> u32 {
-    let selected = rand::rng().random_range(0..healthy_host_count) as u32;
+    let selected = rand::rng().random_range(0 .. healthy_host_count) as u32;
     recorder.record_random_fallback(selected);
     selected
   }

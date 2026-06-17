@@ -85,7 +85,7 @@ impl PrequalLbConfig {
     let mut errs = Vec::<String>::new();
 
     let q_rif = self.effective_q_rif();
-    if !q_rif.is_finite() || !(0.0..=1.0).contains(&q_rif) {
+    if !q_rif.is_finite() || !(0.0 ..= 1.0).contains(&q_rif) {
       errs.push(format!(
         "q_rif {} out of range or not finite (expected 0.0..=1.0)",
         q_rif
