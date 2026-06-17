@@ -33,7 +33,7 @@ services:
     profiles: ["envoy", "grafana"]
     command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
     environment:
-      ENVOY_DYNAMIC_MODULES_SEARCH_PATH: /envoy/extensions\
+      ENVOY_DYNAMIC_MODULES_SEARCH_PATH: /envoy/extensions
       RUST_BACKTRACE: 1
     ports:
       - "10000:10000"
