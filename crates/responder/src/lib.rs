@@ -180,8 +180,8 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
 mod tests {
   use super::*;
   use envoy_proxy_dynamic_modules_rust_sdk::{EnvoyBuffer, MockEnvoyHttpFilter};
+  use parking_lot::Mutex;
   use prequal_common::ProbePayload;
-  use std::sync::Mutex;
 
   static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -199,7 +199,7 @@ mod tests {
 
   #[test]
   fn probe_get_sends_payload() {
-    let _guard = TEST_LOCK.lock().unwrap();
+    let _guard = TEST_LOCK.lock();
     state::reset_rif_for_tests();
 
     let mut filter = make_filter();
@@ -251,7 +251,7 @@ mod tests {
 
   #[test]
   fn probe_wrong_method_returns_405() {
-    let _guard = TEST_LOCK.lock().unwrap();
+    let _guard = TEST_LOCK.lock();
     state::reset_rif_for_tests();
 
     let mut filter = make_filter();
@@ -285,7 +285,7 @@ mod tests {
 
   #[test]
   fn on_stream_complete_records_sample_and_metrics() {
-    let _guard = TEST_LOCK.lock().unwrap();
+    let _guard = TEST_LOCK.lock();
     state::reset_rif_for_tests();
 
     let mut filter = make_filter();
@@ -312,7 +312,7 @@ mod tests {
 
   #[test]
   fn drop_abandons_active_request() {
-    let _guard = TEST_LOCK.lock().unwrap();
+    let _guard = TEST_LOCK.lock();
     state::reset_rif_for_tests();
     state::on_job_arrival();
 
@@ -325,7 +325,7 @@ mod tests {
 
   #[test]
   fn drop_noop_when_not_started() {
-    let _guard = TEST_LOCK.lock().unwrap();
+    let _guard = TEST_LOCK.lock();
     state::reset_rif_for_tests();
     state::on_job_arrival();
 

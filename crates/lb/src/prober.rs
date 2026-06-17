@@ -2,11 +2,12 @@ use crate::metrics::ProbeRecorder;
 use crate::probe_pool::{ProbeEntry, ProbePool};
 use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
+use parking_lot::Mutex;
 use prequal_common::ProbePayload;
 use rand::rngs::ThreadRng;
 use rand::seq::index::sample;
 use reqwest::Client;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::task::JoinSet;
@@ -129,10 +130,7 @@ async fn send_probes_and_update_pool(
   let mut probes = JoinSet::<(Replica, Result<ProbeResult, ProbeError>)>::new();
 
   for replica in replicas {
-    recorder
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .record_probe_sent(replica.index as u32);
+    recorder.lock().record_probe_sent(replica.index as u32);
 
     probes.spawn(async move {
       let result = send_probe(&replica).await;
@@ -153,31 +151,19 @@ async fn send_probes_and_update_pool(
           probe_result.arrived_at,
         );
 
-        rif_distribution
-          .lock()
-          .unwrap_or_else(PoisonError::into_inner)
-          .push(probe_result.rif as u32);
+        rif_distribution.lock().push(probe_result.rif as u32);
 
-        let mut rec = recorder.lock().unwrap_or_else(PoisonError::into_inner);
-        probe_pool
-          .lock()
-          .unwrap_or_else(PoisonError::into_inner)
-          .push(entry, &mut *rec);
+        let mut rec = recorder.lock();
+        probe_pool.lock().push(entry, &mut *rec);
         rec.record_probe_ok(replica.index as u32, probe_result.rtt_us);
       },
       Err(err) => {
         if let ProbeError::Http(e) = err
           && e.is_timeout()
         {
-          recorder
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .record_probe_timeout(replica.index as u32);
+          recorder.lock().record_probe_timeout(replica.index as u32);
         } else {
-          recorder
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .record_probe_failed(replica.index as u32);
+          recorder.lock().record_probe_failed(replica.index as u32);
         }
       },
     }
