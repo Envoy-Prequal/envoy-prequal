@@ -27,7 +27,16 @@ fn new_lb_config(
   _config: &[u8],
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
 ) -> Option<Box<dyn LoadBalancerConfig>> {
-  // Set panic hook to capture backtrace, if this is enabled.
+  // Envoy's lb_policy_config Any with a custom @type is silently stripped
+  // (no registered descriptor), so _config is always empty in practice. The
+  // LB reads its config from an out-of-band file instead.
+
+  // This method panics on invalid config, as per Envoy's typical behaviour.
+  let lb_config = config::load();
+
+
+  // Set panic hook to capture backtrace, if this is enabled. Register after config load, so that
+  // invalid config panic still goes through.
   std::panic::set_hook(Box::new(|info| {
     envoy_log_error!("LB panicked with: {}", info);
     envoy_log_error!(
@@ -35,11 +44,6 @@ fn new_lb_config(
       std::backtrace::Backtrace::capture()
     );
   }));
-
-  // Envoy's lb_policy_config Any with a custom @type is silently stripped
-  // (no registered descriptor), so _config is always empty in practice. The
-  // LB reads its config from an out-of-band file instead.
-  let lb_config = config::load();
   let lb_stats = LbStats::register(&*envoy_lb_config);
 
   Some(Box::new(PrequalLbConfig {
