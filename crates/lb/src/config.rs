@@ -3,8 +3,6 @@
 //! Path comes from PREQUAL_CONFIG_PATH env var, defaulting to
 //! /etc/envoy/prequal.json. Missing file or parse errors fall back to the
 //! paper-recommended defaults (with an stderr line so the operator notices).
-
-use core::panic;
 use envoy_proxy_dynamic_modules_rust_sdk::{envoy_log_critical, envoy_log_error, envoy_log_warn};
 use serde::Deserialize;
 use std::fs;
@@ -138,20 +136,22 @@ impl PrequalLbConfig {
 /// `/etc/envoy/prequal.json` if the env var is not set. If the file is missing or cannot be read,
 /// or any of its parameters are missing, default values are returned.
 ///
-/// The config is validated, and returned if this passes. If validation fails, this method panics.
-pub fn load() -> PrequalLbConfig {
+/// The config is validated, and returned if this passes. Otherwise `None` is returned.
+///
+/// This method never panics.
+pub fn load() -> Option<PrequalLbConfig> {
   let path: PathBuf = std::env::var_os("PREQUAL_CONFIG_PATH")
     .map(PathBuf::from)
     .unwrap_or_else(|| PathBuf::from("/etc/envoy/prequal.json"));
 
   let config = load_from(&path);
   match config.validate() {
-    Ok(()) => config,
+    Ok(()) => Some(config),
     Err(errs) => {
       for e in errs {
         envoy_log_critical!("Invalid config in: {}", e);
       }
-      panic!("Invalid prequal config");
+      None
     },
   }
 }
