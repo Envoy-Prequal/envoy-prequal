@@ -9,7 +9,7 @@ mod rif_distribution;
 use crate::config::PrequalLbConfig as LbConfig;
 use crate::metrics::{LbStats, Recorder};
 use crate::probe_pool::ProbePool;
-use crate::prober::ProberState;
+use crate::prober::Prober;
 use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use parking_lot::Mutex;
@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 fn program_init() -> bool {
   true
 }
-
 
 fn new_lb_config(
   _name: &str,
@@ -86,7 +85,12 @@ impl LoadBalancerConfig for PrequalLbConfig {
       lb_config: self.lb_config.clone(),
       probe_pool: self.probe_pool.clone(),
       rif_distribution: self.rif_distribution.clone(),
-      prober_state: ProberState::new(),
+      prober: Prober::new(
+        probe_rate,
+        self.probe_pool.clone(),
+        self.rif_distribution.clone(),
+        self.recorder.clone(),
+      ),
       probe_rate,
       lb_stats: self.lb_stats.clone(),
       recorder: self.recorder.clone(),
@@ -99,7 +103,7 @@ struct PrequalLoadBalancer {
   lb_config: Arc<LbConfig>,
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
-  prober_state: ProberState,
+  prober: Prober,
   probe_rate: f64,
   lb_stats: Option<Arc<LbStats>>,
   recorder: Arc<Mutex<Recorder>>,
@@ -140,7 +144,12 @@ impl LoadBalancer for PrequalLoadBalancer {
         self.lb_config.effective_window_size(),
         self.lb_config.effective_q_rif(),
       );
-      self.prober_state = ProberState::new();
+      self.prober = Prober::new(
+        self.probe_rate,
+        self.probe_pool.clone(),
+        self.rif_distribution.clone(),
+        self.recorder.clone(),
+      );
 
       // Record this recovery in the metrics, this should be safe because we aren't committing.
       rec_guard.record_recovery_from_panic();
@@ -178,15 +187,7 @@ impl PrequalLoadBalancer {
       return None;
     }
 
-    prober::send_probes(
-      envoy_lb,
-      &mut self.prober_state,
-      self.probe_rate,
-      healthy_host_count,
-      self.probe_pool.clone(),
-      self.rif_distribution.clone(),
-      self.recorder.clone(),
-    );
+    self.prober.send_probes(envoy_lb, healthy_host_count);
 
     // Lock acquired only temporarily, it gets unlocked immediately after this statement
     let rif_threshold = self.rif_distribution.lock().get_rif_threshold();
