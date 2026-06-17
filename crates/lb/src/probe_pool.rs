@@ -48,7 +48,6 @@ enum EvictionRule {
 ///
 /// Invariants:
 /// - `entries.len()` is less than or equal to `max_size`
-/// - `entries` contains at most one entry per replica, identified by `replica_idx`
 /// - `max_size` is greater than 0
 /// - `max_age` is greater than 0
 /// - `reuse_delta` is finite and greater than or equal to -1
@@ -166,27 +165,13 @@ impl ProbePool {
     self.b_reuse = b_reuse;
   }
 
-  /// Adds a probe response. If a probe for the same replica already exists,
-  /// only the fresher one (by `received_at`) is kept — a stale probe arriving
-  /// after a newer one is rejected. The pool holds at most one probe per
-  /// replica. If at capacity after de-dupe, evicts the oldest by `received_at`
-  /// (FIFO).
+  /// Adds a probe response. Every probe response is retained as its own entry,
+  /// so the pool may hold multiple probes for the same replica. If at capacity,
+  /// evicts the oldest by `received_at` (FIFO) before inserting.
   /// Prequal eviction mechanism I.
   ///
   /// This method never panics so long as `impl PoolRecorder` never panics.
   pub fn push(&mut self, mut e: ProbeEntry, recorder: &mut impl PoolRecorder) {
-    if let Some(pos) = self
-      .entries
-      .iter()
-      .position(|p| p.replica_idx == e.replica_idx)
-    {
-      if self.entries[pos].received_at < e.received_at {
-        e.uses_left = self.next_budget();
-        self.entries[pos] = e;
-      }
-      return;
-    }
-
     if self.entries.len() >= self.max_size {
       self.remove_oldest(recorder);
     }
@@ -376,13 +361,10 @@ impl ProbePool {
   ///
   /// This method never panics so long as `impl PoolRecorder` never panics.
   pub fn remove_replica(&mut self, replica_idx: u32, recorder: &mut impl PoolRecorder) {
-    if let Some(pos) = self
-      .entries
-      .iter()
-      .position(|p| p.replica_idx == replica_idx)
-    {
+    let before = self.entries.len();
+    self.entries.retain(|p| p.replica_idx != replica_idx);
+    for _ in 0 .. (before - self.entries.len()) {
       recorder.record_replica_removal_eviction();
-      self.entries.swap_remove(pos);
     }
   }
 
@@ -602,7 +584,7 @@ mod tests {
   }
 
   #[test]
-  fn push_dedupes_by_replica_freshest_wins() {
+  fn push_keeps_multiple_probes_for_same_replica() {
     let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 1.0, 0.0);
     let t = Instant::now();
@@ -611,22 +593,11 @@ mod tests {
       ProbeEntry::new(1, 9, 99, t + Duration::from_millis(1)),
       &mut rec,
     );
-    assert_eq!(p.len(), 1);
-    assert_eq!(p.iter().next().unwrap().rif, 9);
-  }
-
-  #[test]
-  fn push_rejects_stale_probe_for_same_replica() {
-    let mut rec = MockPoolRecorder::new();
-    let mut p = pool(4, 1.0, 0.0);
-    let t = Instant::now();
-    p.push(
-      ProbeEntry::new(1, 9, 99, t + Duration::from_millis(10)),
-      &mut rec,
-    ); // fresh first
-    p.push(ProbeEntry::new(1, 5, 10, t), &mut rec); // stale arriving late
-    assert_eq!(p.len(), 1);
-    assert_eq!(p.iter().next().unwrap().rif, 9); // fresh probe still wins
+    // De-duping disabled: both probes for replica 1 are retained.
+    assert_eq!(p.len(), 2);
+    let rifs: Vec<u32> = p.iter().map(|e| e.rif).collect();
+    assert!(rifs.contains(&5));
+    assert!(rifs.contains(&9));
   }
 
   #[test]
@@ -831,6 +802,27 @@ mod tests {
     assert_eq!(0, p.entries[selected].replica_idx);
 
     p.remove_replica(99, &mut rec); // remove non-existent
+  }
+
+  #[test]
+  fn remove_replica_drops_all_entries_for_replica() {
+    let mut rec = MockPoolRecorder::new();
+    let mut p = pool(4, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(ProbeEntry::new(1, 5, 10, t), &mut rec);
+    p.push(
+      ProbeEntry::new(1, 9, 99, t + Duration::from_millis(1)),
+      &mut rec,
+    ); // duplicate for replica 1
+    p.push(
+      ProbeEntry::new(2, 7, 20, t + Duration::from_millis(2)),
+      &mut rec,
+    );
+    assert_eq!(p.len(), 3);
+
+    p.remove_replica(1, &mut rec);
+    let r: Vec<u32> = p.iter().map(|e| e.replica_idx).collect();
+    assert_eq!(r, vec![2]); // both replica-1 entries gone
   }
 
   #[test]
