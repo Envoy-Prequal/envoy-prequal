@@ -123,5 +123,5 @@ Per-request work cost lives in [compose.yaml](compose.yaml) (`HASH_CALCULATIONS`
 ## Endpoints (while the stack is up)
 
 - `curl http://localhost:10000/work` — request through the LB (response includes `hostname`)
-- `curl --http2-prior-knowledge http://localhost:8181/probe` — `fast-a` probe signal (8182 = `fast-b`, 8183 = `slow`)
+- `curl -i --http2-prior-knowledge http://localhost:8181/probe` — `fast-a` probe signal, in the `x-prequal-rif` / `x-prequal-latency-us` response headers (8182 = `fast-b`, 8183 = `slow`)
 - `curl http://localhost:9901/stats/prometheus | grep prequal_lb` — ingress LB stats

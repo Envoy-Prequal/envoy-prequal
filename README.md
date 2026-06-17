@@ -8,14 +8,16 @@
 
 In modern service meshes with heterogeneous hardware and/or unpredictable background noise, CPU utilization is a poor routing signal. **Prequal** abandons CPU metrics to focus on what actually minimizes tail latency: **requests-in-flight (RIF)** and **estimated recent latency**. It achieves this by extending the "power of *d* choices" with **asynchronous, reusable probes**.
 
-The probe signal is a stable contract — a small JSON payload ([`ProbePayload`](crates/common/src/lib.rs)) served on `GET /probe`:
+The probe signal is a stable contract — two HTTP response headers ([`ProbePayload`](crates/common/src/lib.rs)) on a `200` answer to `GET /probe`, with an empty body:
 
-```jsonc
-{ "rif": 7, "latency_us": 2310 }
+```http
+HTTP/1.1 200 OK
+x-prequal-rif: 7
+x-prequal-latency-us: 2310
 ```
 
-- **`rif`** — requests in flight at the replica *right now* (the probe itself is never counted).
-- **`latency_us`** — the responder's recent-latency estimate: the median of completed-request latencies whose arrival-RIF was within ±1 of the current RIF, over a **1 s sliding window**. Falls back to the median of all in-window samples when fewer than 3 match; `0` when there are no samples yet (a cold replica).
+- **`x-prequal-rif`** — requests in flight at the replica *right now* (the probe itself is never counted).
+- **`x-prequal-latency-us`** — the responder's recent-latency estimate: the median of completed-request latencies whose arrival-RIF was within ±1 of the current RIF, over a **1 s sliding window**. Falls back to the median of all in-window samples when fewer than 3 match; `0` when there are no samples yet (a cold replica).
 
 For each request the LB:
 
@@ -38,7 +40,7 @@ sequenceDiagram
     rect rgba(120, 170, 240, .25)
         Note over LB,R: Async probe path (off hot path)
         LB->>R: GET /probe  (× probe_rate, random replicas)
-        R-->>LB: {rif, latency_us}
+        R-->>LB: 200 + x-prequal-rif / x-prequal-latency-us headers
         LB->>P: insert / refresh (one entry per replica)
     end
     rect rgba(120, 200, 120, .5)
@@ -182,7 +184,7 @@ The Compose-based stack provisions Prometheus (1 s scrape) and Grafana with thre
 
 You do not need this repo's testbed to adopt Prequal — you need the two `.so` modules and the probe contract.
 
-**Bring your own probe source.** `libprequal.so` only needs *something* answering the probe contract (`{rif, latency_us}` on `GET /probe`). `libprequal_responder.so` is the reference producer, but any middleware, sidecar, or application that exposes that endpoint works. The responder is the easy path when your backends are plain HTTP servers; implement the contract directly if you already track in-flight and latency internally.
+**Bring your own probe source.** `libprequal.so` only needs *something* answering the probe contract (the `x-prequal-rif` and `x-prequal-latency-us` response headers on `GET /probe`). `libprequal_responder.so` is the reference producer, but any middleware, sidecar, or application that exposes that endpoint works. The responder is the easy path when your backends are plain HTTP servers; implement the contract directly if you already track in-flight and latency internally.
 
 **Recommended — you already run a service mesh.** If an Envoy already sits on each node/pod, attach *both* extensions to the Envoys you have: the `prequal_responder` HTTP filter on the backend side and the `prequal` LB policy on the client side. No new network hop and effectively no added footprint — you are adding two extensions to a proxy that's already in the path. This is the preferred deployment.
 

@@ -34,12 +34,18 @@ REBUILD=${REBUILD:-0}
 SO_LB=../target/release/libprequal.so
 SO_RESPONDER=../target/release/libprequal_responder.so
 
-# GET one backend's probe payload (HTTP/2 h2c).
+# GET one backend's probe signal (HTTP/2 h2c). Values arrive as the
+# x-prequal-rif / x-prequal-latency-us response headers, not a body.
 probe() {
-  curl -fsS --max-time 2 --http2-prior-knowledge "$1"
+  local hdrs
+  hdrs=$(curl -fsS --max-time 2 --http2-prior-knowledge -D - -o /dev/null "$1") || return 1
+  awk 'BEGIN{IGNORECASE=1}
+       /^x-prequal-rif:/        {gsub(/\r/,""); rif=$2}
+       /^x-prequal-latency-us:/ {gsub(/\r/,""); lat=$2}
+       END{printf "rif=%s latency_us=%s", rif, lat}' <<<"$hdrs"
 }
 
-# Print every backend's probe payload on one line.
+# Print every backend's probe signal on one line.
 probe_all() {
   local name
   for name in fast-a fast-b slow; do
