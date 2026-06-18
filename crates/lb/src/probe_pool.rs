@@ -261,7 +261,7 @@ impl ProbePool {
   /// This method never panics so long as `impl PoolRecorder` never panics.
   fn evict_per_query(&mut self, rif_threshold: u32, recorder: &mut impl PoolRecorder) {
     let remove_count = self.next_remove_count();
-    for _ in 0..remove_count.min(self.entries.len() as u32) {
+    for _ in 0 .. remove_count.min(self.entries.len() as u32) {
       self.next_eviction_rule = match self.next_eviction_rule {
         EvictionRule::Oldest => {
           self.remove_oldest(recorder);
@@ -326,7 +326,7 @@ impl ProbePool {
   pub fn remove_replica(&mut self, replica_idx: u32, recorder: &mut impl PoolRecorder) {
     let before = self.entries.len();
     self.entries.retain(|p| p.replica_idx != replica_idx);
-    for _ in 0..(before - self.entries.len()) {
+    for _ in 0 .. (before - self.entries.len()) {
       recorder.record_replica_removal_eviction();
     }
   }
@@ -401,7 +401,7 @@ impl ProbePool {
       (pos, HclClassification::Hot)
     } else {
       // Otherwise, the cold probe with the lowest latency is chosen
-      let (pos, _) = self.entries[..boundary_index]
+      let (pos, _) = self.entries[.. boundary_index]
         .iter()
         .enumerate()
         .min_by_key(|(_, a)| a.latency_us)
@@ -427,7 +427,7 @@ impl ProbePool {
 
     if boundary_index < self.entries.len() {
       // If there are hot probes, we pick the one with the highest RIF
-      let (pos, _) = self.entries[boundary_index..]
+      let (pos, _) = self.entries[boundary_index ..]
         .iter()
         .enumerate()
         .max_by_key(|(_, a)| a.rif)
@@ -739,11 +739,11 @@ mod tests {
     let boundary = p.partition_cold_hot(60, &mut rec);
     assert_eq!(boundary, 3);
 
-    let cold_replicas: Vec<u32> = p.entries[..boundary]
+    let cold_replicas: Vec<u32> = p.entries[.. boundary]
       .iter()
       .map(|e| e.replica_idx)
       .collect();
-    let hot_replicas: Vec<u32> = p.entries[boundary..]
+    let hot_replicas: Vec<u32> = p.entries[boundary ..]
       .iter()
       .map(|e| e.replica_idx)
       .collect();
