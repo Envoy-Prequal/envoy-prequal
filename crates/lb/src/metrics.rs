@@ -131,13 +131,6 @@ pub trait PoolRecorder {
   fn record_size(&mut self, pool_size: usize);
 }
 
-pub trait ProbeRecorder: PoolRecorder {
-  fn record_probe_sent(&mut self, replica: u32);
-  fn record_probe_ok(&mut self, replica: u32, rtt_us: u64);
-  fn record_probe_failed(&mut self, replica: u32);
-  fn record_probe_timeout(&mut self, replica: u32);
-}
-
 fn handle_metric_result(
   result: Result<(), envoy_dynamic_module_type_metrics_result>,
   metric_id: usize,
@@ -194,17 +187,9 @@ fn hist(envoy_lb_config: &dyn EnvoyLbConfig, hist: EnvoyHistogramId, samples: &m
   });
 }
 
+#[derive(Default)]
 pub struct Recorder {
-  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
-
   recovered_panics: u64,
-
-  // Probe stats
-  pub sent: Vec<u64>,    // Indexed by replica idx
-  pub ok: Vec<u64>,      // Indexed by replica idx
-  pub failed: Vec<u64>,  // Indexed by replica idx
-  pub timeout: Vec<u64>, // Indexed by replica idx
-  pub rtt_us: Vec<u64>,  // Queue of recent rtt's
 
   // Select stats
   pub selected: Vec<u64>, // Indexed by replica idx
@@ -229,6 +214,17 @@ pub struct Recorder {
   pub size_hot: u64,
   pub size_cold: u64,
   pub rif_threshold: u64,
+}
+
+/// Probe-lifecycle metrics — the prober's recorder. Written on the prober's
+/// tokio threads under its own mutex; flushed to the ABI at commit.
+#[derive(Default)]
+pub struct ProbeRecorder {
+  pub sent: Vec<u64>,    // Indexed by replica idx
+  pub ok: Vec<u64>,      // Indexed by replica idx
+  pub failed: Vec<u64>,  // Indexed by replica idx
+  pub timeout: Vec<u64>, // Indexed by replica idx
+  pub rtt_us: Vec<u64>,  // Queue of recent rtt's
 }
 
 impl PoolRecorder for Recorder {
@@ -282,15 +278,22 @@ impl PoolRecorder for Recorder {
   }
 }
 
-impl ProbeRecorder for Recorder {
-  fn record_probe_sent(&mut self, replica: u32) {
+impl ProbeRecorder {
+  fn resize_for_replica_count(&mut self, size: usize) {
+    self.sent.resize(size, 0);
+    self.ok.resize(size, 0);
+    self.failed.resize(size, 0);
+    self.timeout.resize(size, 0);
+  }
+
+  pub fn record_probe_sent(&mut self, replica: u32) {
     if replica as usize >= self.sent.len() {
       self.resize_for_replica_count(replica as usize + 1);
     }
     self.sent[replica as usize] += 1;
   }
 
-  fn record_probe_ok(&mut self, replica: u32, rtt_us: u64) {
+  pub fn record_probe_ok(&mut self, replica: u32, rtt_us: u64) {
     if replica as usize >= self.ok.len() {
       self.resize_for_replica_count(replica as usize + 1);
     }
@@ -298,14 +301,14 @@ impl ProbeRecorder for Recorder {
     self.rtt_us.push(rtt_us);
   }
 
-  fn record_probe_failed(&mut self, replica: u32) {
+  pub fn record_probe_failed(&mut self, replica: u32) {
     if replica as usize >= self.failed.len() {
       self.resize_for_replica_count(replica as usize + 1);
     }
     self.failed[replica as usize] += 1;
   }
 
-  fn record_probe_timeout(&mut self, replica: u32) {
+  pub fn record_probe_timeout(&mut self, replica: u32) {
     if replica as usize >= self.timeout.len() {
       self.resize_for_replica_count(replica as usize + 1);
     }
@@ -314,18 +317,9 @@ impl ProbeRecorder for Recorder {
 }
 
 impl Recorder {
-  pub fn new(envoy_lb_config: Arc<dyn EnvoyLbConfig>) -> Self {
+  pub fn new() -> Self {
     Self {
-      envoy_lb_config,
-
       recovered_panics: 0,
-
-      // Probe stats
-      sent: Vec::new(),
-      ok: Vec::new(),
-      failed: Vec::new(),
-      timeout: Vec::new(),
-      rtt_us: Vec::new(),
 
       // Select stats
       selected: Vec::new(),
@@ -354,10 +348,6 @@ impl Recorder {
   }
 
   pub fn resize_for_replica_count(&mut self, size: usize) {
-    self.sent.resize(size, 0);
-    self.ok.resize(size, 0);
-    self.failed.resize(size, 0);
-    self.timeout.resize(size, 0);
     self.selected.resize(size, 0);
   }
 
@@ -379,15 +369,19 @@ impl Recorder {
     self.choose_host_latency_us.push(choose_host_latency_us);
   }
 
-  pub fn commit_recorded(&mut self, envoy_lb: &dyn EnvoyLoadBalancer, lb_stats: &Arc<LbStats>) {
-    // Shorter names
-    let cfg = self.envoy_lb_config.as_ref();
+  pub fn commit_recorded(
+    &mut self,
+    envoy_lb: &dyn EnvoyLoadBalancer,
+    cfg: &dyn EnvoyLbConfig,
+    lb_stats: &Arc<LbStats>,
+    probe: &mut ProbeRecorder,
+  ) {
     let stat = lb_stats.as_ref();
 
     // Note these addresses might be wrong since the replica indices are not stable, and might've
     // rotated by now. However this is also how the pool operates, and fixing it costs too much
     // performance, so this is best-effort basis moment
-    let addresses = (0 .. self.sent.len())
+    let addresses = (0 .. self.selected.len().max(probe.sent.len()))
       .map(|idx| {
         envoy_lb
           .get_healthy_host_address(0, idx)
@@ -398,13 +392,13 @@ impl Recorder {
     inc(cfg, stat.recovered_panics, &mut self.recovered_panics);
 
     // Probe stats
-    for (idx, addr) in addresses.iter().enumerate() {
-      inc_vec(cfg, stat.probe.sent, addr, &mut self.sent[idx]);
-      inc_vec(cfg, stat.probe.ok, addr, &mut self.ok[idx]);
-      inc_vec(cfg, stat.probe.failed, addr, &mut self.failed[idx]);
-      inc_vec(cfg, stat.probe.timeout, addr, &mut self.timeout[idx]);
+    for (idx, addr) in addresses.iter().enumerate().take(probe.sent.len()) {
+      inc_vec(cfg, stat.probe.sent, addr, &mut probe.sent[idx]);
+      inc_vec(cfg, stat.probe.ok, addr, &mut probe.ok[idx]);
+      inc_vec(cfg, stat.probe.failed, addr, &mut probe.failed[idx]);
+      inc_vec(cfg, stat.probe.timeout, addr, &mut probe.timeout[idx]);
     }
-    hist(cfg, stat.probe.rtt_us, &mut self.rtt_us);
+    hist(cfg, stat.probe.rtt_us, &mut probe.rtt_us);
 
     // Select stats
     for (idx, selected) in self.selected.iter_mut().enumerate() {

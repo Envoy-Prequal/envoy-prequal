@@ -1,4 +1,4 @@
-use crate::metrics::PoolRecorder;
+use crate::metrics::{PoolRecorder, Recorder};
 use envoy_proxy_dynamic_modules_rust_sdk::envoy_log_warn;
 use std::time::{Duration, Instant};
 
@@ -58,6 +58,14 @@ pub struct ProbePool {
   r_remove_remainder: f32,
   next_eviction_rule: EvictionRule,
   lower_bound_received_at: Instant,
+}
+
+/// The probe pool together with its metrics, behind one mutex: pool-side
+/// metrics are recorded while the pool lock is already held, so they need no
+/// lock of their own.
+pub struct PoolState {
+  pub pool: ProbePool,
+  pub metrics: Recorder,
 }
 
 impl ProbePool {

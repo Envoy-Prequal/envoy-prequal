@@ -7,15 +7,19 @@ mod prober;
 mod rif_distribution;
 
 use crate::config::PrequalLbConfig as LbConfig;
-use crate::metrics::{LbStats, Recorder};
-use crate::probe_pool::ProbePool;
+use crate::metrics::{LbStats, ProbeRecorder, Recorder};
+use crate::probe_pool::{PoolState, ProbePool};
 use crate::prober::Prober;
 use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use parking_lot::Mutex;
 use rand::RngExt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// Upper bound on how often a worker flushes accumulated metrics to the ABI.
+const COMMIT_INTERVAL_NS: u64 = 100_000_000;
 
 fn program_init() -> bool {
   true
@@ -45,19 +49,24 @@ fn new_lb_config(
 
   Some(Box::new(PrequalLbConfig {
     envoy_lb_config: envoy_lb_config.clone(),
-    probe_pool: Arc::new(Mutex::new(ProbePool::new(
-      lb_config.effective_pool_size(),
-      Duration::from_millis(lb_config.effective_max_age_ms()),
-      lb_config.effective_reuse_delta(),
-      lb_config.effective_r_remove(),
-    ))),
+    probe_pool: Arc::new(Mutex::new(PoolState {
+      pool: ProbePool::new(
+        lb_config.effective_pool_size(),
+        Duration::from_millis(lb_config.effective_max_age_ms()),
+        lb_config.effective_reuse_delta(),
+        lb_config.effective_r_remove(),
+      ),
+      metrics: Recorder::new(),
+    })),
     rif_distribution: Arc::new(Mutex::new(RifDistribution::new(
       lb_config.effective_window_size(),
       lb_config.effective_q_rif(),
     ))),
     lb_config: Arc::new(lb_config),
     lb_stats,
-    recorder: Arc::new(Mutex::new(Recorder::new(envoy_lb_config.clone()))),
+    recorder: Arc::new(Mutex::new(ProbeRecorder::default())),
+    commit_start: Instant::now(),
+    commit_deadline: Arc::new(AtomicU64::new(0)),
   }))
 }
 
@@ -66,10 +75,12 @@ declare_load_balancer_init_functions!(program_init, new_lb_config);
 struct PrequalLbConfig {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   lb_config: Arc<LbConfig>,
-  probe_pool: Arc<Mutex<ProbePool>>,
+  probe_pool: Arc<Mutex<PoolState>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   lb_stats: Option<Arc<LbStats>>,
-  recorder: Arc<Mutex<Recorder>>,
+  recorder: Arc<Mutex<ProbeRecorder>>,
+  commit_start: Instant,
+  commit_deadline: Arc<AtomicU64>,
 }
 
 impl LoadBalancerConfig for PrequalLbConfig {
@@ -78,6 +89,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
     self
       .probe_pool
       .lock()
+      .pool
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), probe_rate);
 
     Box::new(PrequalLoadBalancer {
@@ -94,6 +106,8 @@ impl LoadBalancerConfig for PrequalLbConfig {
       probe_rate,
       lb_stats: self.lb_stats.clone(),
       recorder: self.recorder.clone(),
+      commit_start: self.commit_start,
+      commit_deadline: self.commit_deadline.clone(),
     })
   }
 }
@@ -101,12 +115,14 @@ impl LoadBalancerConfig for PrequalLbConfig {
 struct PrequalLoadBalancer {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   lb_config: Arc<LbConfig>,
-  probe_pool: Arc<Mutex<ProbePool>>,
+  probe_pool: Arc<Mutex<PoolState>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober: Prober,
   probe_rate: f64,
   lb_stats: Option<Arc<LbStats>>,
-  recorder: Arc<Mutex<Recorder>>,
+  recorder: Arc<Mutex<ProbeRecorder>>,
+  commit_start: Instant,
+  commit_deadline: Arc<AtomicU64>,
 }
 
 impl LoadBalancer for PrequalLoadBalancer {
@@ -127,19 +143,20 @@ impl LoadBalancer for PrequalLoadBalancer {
       envoy_log_warn!("Attempting to recover from panic using unwinding. Cold start may ensue.");
 
       // Try to obtain every lock
-      let mut rec_guard = self.recorder.lock();
       let mut pool_guard = self.probe_pool.lock();
+      let mut rec_guard = self.recorder.lock();
       let mut rif_guard = self.rif_distribution.lock();
 
       // Recreate everything from scratch
-      *rec_guard = Recorder::new(self.envoy_lb_config.clone());
-      *pool_guard = ProbePool::new(
+      *rec_guard = ProbeRecorder::default();
+      pool_guard.pool = ProbePool::new(
         self.lb_config.effective_pool_size(),
         Duration::from_millis(self.lb_config.effective_max_age_ms()),
         self.lb_config.effective_reuse_delta(),
         self.lb_config.effective_r_remove(),
       );
-      pool_guard.refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
+      pool_guard.metrics = Recorder::new();
+      pool_guard.pool.refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
       *rif_guard = RifDistribution::new(
         self.lb_config.effective_window_size(),
         self.lb_config.effective_q_rif(),
@@ -152,7 +169,7 @@ impl LoadBalancer for PrequalLoadBalancer {
       );
 
       // Record this recovery in the metrics, this should be safe because we aren't committing.
-      rec_guard.record_recovery_from_panic();
+      pool_guard.metrics.record_recovery_from_panic();
 
       // Return none, this selection failed
       None
@@ -168,6 +185,7 @@ impl LoadBalancer for PrequalLoadBalancer {
     self
       .probe_pool
       .lock()
+      .pool
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
   }
 }
@@ -177,6 +195,23 @@ impl PrequalLoadBalancer {
     let selected = rand::rng().random_range(0 .. healthy_host_count) as u32;
     recorder.record_random_fallback(selected);
     selected
+  }
+
+  /// Returns true for the single worker elected to flush this interval, advancing
+  /// the shared deadline so the next flush is at least `COMMIT_INTERVAL_NS` later.
+  fn should_commit(&self, now: Instant) -> bool {
+    let elapsed = now.saturating_duration_since(self.commit_start).as_nanos() as u64;
+    let deadline = self.commit_deadline.load(Ordering::Relaxed);
+    elapsed >= deadline
+      && self
+        .commit_deadline
+        .compare_exchange(
+          deadline,
+          elapsed + COMMIT_INTERVAL_NS,
+          Ordering::Relaxed,
+          Ordering::Relaxed,
+        )
+        .is_ok()
   }
 
   fn choose_host_could_panic(&mut self, envoy_lb: &dyn EnvoyLoadBalancer) -> Option<HostSelection> {
@@ -191,24 +226,27 @@ impl PrequalLoadBalancer {
 
     // Lock acquired only temporarily, it gets unlocked immediately after this statement
     let rif_threshold = self.rif_distribution.lock().get_rif_threshold();
-    let mut rec = self.recorder.lock();
     let mut pool = self.probe_pool.lock();
+    let state = &mut *pool;
 
     // Below 2 probes the pool is too empty for meaningful selection, fall back to uniform random.
-    let selected_index = if pool.len() >= 2 {
-      pool
-        .select_replica(Instant::now(), rif_threshold, &mut *rec)
-        .unwrap_or_else(|| self.backup_selection(healthy_host_count, &mut rec))
+    let selected_index = if state.pool.len() >= 2 {
+      state
+        .pool
+        .select_replica(Instant::now(), rif_threshold, &mut state.metrics)
+        .unwrap_or_else(|| self.backup_selection(healthy_host_count, &mut state.metrics))
     } else {
-      self.backup_selection(healthy_host_count, &mut rec)
+      self.backup_selection(healthy_host_count, &mut state.metrics)
     };
-    drop(pool);
 
     // Commit done before, so that this call is included in the measured time
-    if let Some(stats) = &self.lb_stats {
-      rec.commit_recorded(envoy_lb, stats);
+    if self.should_commit(t0)
+      && let Some(stats) = &self.lb_stats
+    {
+      let mut probe = self.recorder.lock();
+      state.metrics.commit_recorded(envoy_lb, self.envoy_lb_config.as_ref(), stats, &mut probe);
     }
-    rec.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
+    state.metrics.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
 
     Some(HostSelection::at_default_priority(selected_index))
   }
