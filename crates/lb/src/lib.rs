@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Upper bound on how often a worker flushes accumulated metrics to the ABI.
-const COMMIT_INTERVAL_NS: u64 = 100_000_000;
+const COMMIT_INTERVAL_US: u64 = 100_000;
 
 fn program_init() -> bool {
   true
@@ -112,6 +112,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
   }
 }
 
+// Check cache misses on this many arcs maybe?
 struct PrequalLoadBalancer {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   lb_config: Arc<LbConfig>,
@@ -198,16 +199,16 @@ impl PrequalLoadBalancer {
   }
 
   /// Returns true for the single worker elected to flush this interval, advancing
-  /// the shared deadline so the next flush is at least `COMMIT_INTERVAL_NS` later.
+  /// the shared deadline so the next flush is at least `COMMIT_INTERVAL_US` later.
   fn should_commit(&self, now: Instant) -> bool {
-    let elapsed = now.saturating_duration_since(self.commit_start).as_nanos() as u64;
+    let elapsed = now.saturating_duration_since(self.commit_start).as_micros() as u64;
     let deadline = self.commit_deadline.load(Ordering::Relaxed);
     elapsed >= deadline
       && self
         .commit_deadline
         .compare_exchange(
           deadline,
-          elapsed + COMMIT_INTERVAL_NS,
+          elapsed + COMMIT_INTERVAL_US,
           Ordering::Relaxed,
           Ordering::Relaxed,
         )
@@ -215,6 +216,7 @@ impl PrequalLoadBalancer {
   }
 
   fn choose_host_could_panic(&mut self, envoy_lb: &dyn EnvoyLoadBalancer) -> Option<HostSelection> {
+    // Maybe we wanna use a faster timer like quanta
     let t0 = Instant::now();
 
     let healthy_host_count = envoy_lb.get_healthy_hosts_count(0);

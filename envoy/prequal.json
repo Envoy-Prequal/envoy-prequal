@@ -1,8 +1,8 @@
 {
   "q_rif": 0.6,
   "probe_rate": 2.0,
-  "pool_size": 16,
+  "pool_size": 12,
   "max_age_ms": 100,
   "r_remove": 0.5,
-  "reuse_delta": 1.0
+  "reuse_delta": 0.0
 }
