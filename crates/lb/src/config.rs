@@ -13,7 +13,7 @@ const DEFAULT_PROBE_RATE: f32 = 2.0;
 const DEFAULT_POOL_SIZE: u32 = 16;
 const DEFAULT_MAX_AGE_MS: u32 = 100;
 const DEFAULT_R_REMOVE: f32 = 0.5;
-const DEFAULT_REUSE_DELTA: f32 = 1.0;
+const DEFAULT_REUSE_DELTA: f32 = 0.0;
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]

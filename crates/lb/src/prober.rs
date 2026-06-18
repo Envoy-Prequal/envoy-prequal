@@ -1,5 +1,5 @@
-use crate::metrics::{ProbeRecorder, Recorder};
-use crate::probe_pool::{ProbeEntry, ProbePool};
+use crate::metrics::ProbeRecorder;
+use crate::probe_pool::{PoolState, ProbeEntry};
 use crate::rif_distribution::RifDistribution;
 use envoy_proxy_dynamic_modules_rust_sdk::EnvoyLoadBalancer;
 use parking_lot::Mutex;
@@ -31,17 +31,17 @@ static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
 pub struct Prober {
   probe_rate: f64,
   probe_rate_remainder: f64,
-  probe_pool: Arc<Mutex<ProbePool>>,
+  probe_pool: Arc<Mutex<PoolState>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
-  recorder: Arc<Mutex<Recorder>>,
+  recorder: Arc<Mutex<ProbeRecorder>>,
 }
 
 impl Prober {
   pub fn new(
     probe_rate: f64,
-    probe_pool: Arc<Mutex<ProbePool>>,
+    probe_pool: Arc<Mutex<PoolState>>,
     rif_distribution: Arc<Mutex<RifDistribution>>,
-    recorder: Arc<Mutex<Recorder>>,
+    recorder: Arc<Mutex<ProbeRecorder>>,
   ) -> Self {
     Prober {
       probe_rate,
@@ -125,9 +125,9 @@ impl Prober {
 
   async fn send_probes_and_update_pool(
     replicas: Vec<Replica>,
-    probe_pool: Arc<Mutex<ProbePool>>,
+    probe_pool: Arc<Mutex<PoolState>>,
     rif_distribution: Arc<Mutex<RifDistribution>>,
-    recorder: Arc<Mutex<Recorder>>,
+    recorder: Arc<Mutex<ProbeRecorder>>,
   ) {
     // Carry `Replica` with the result so a failure can be attributed to its
     // backend (reqwest::Error does not reliably hold the address).
@@ -157,9 +157,14 @@ impl Prober {
 
           rif_distribution.lock().push(probe_result.rif as u32);
 
-          let mut rec = recorder.lock();
-          probe_pool.lock().push(entry, &mut *rec);
-          rec.record_probe_ok(replica.index as u32, probe_result.rtt_us);
+          {
+            let mut pool = probe_pool.lock();
+            let st = &mut *pool;
+            st.pool.push(entry, &mut st.metrics);
+          }
+          recorder
+            .lock()
+            .record_probe_ok(replica.index as u32, probe_result.rtt_us);
         },
         Err(err) => {
           let mut rec = recorder.lock();
@@ -204,21 +209,18 @@ impl From<reqwest::Error> for ProbeError {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use envoy_proxy_dynamic_modules_rust_sdk::MockEnvoyLbConfig;
+  use crate::metrics::Recorder;
+  use crate::probe_pool::ProbePool;
   use std::collections::HashSet;
 
   #[test]
   fn test_prober_state_initialization() {
-    let probe_pool = Arc::new(Mutex::new(ProbePool::new(
-      10,
-      Duration::from_secs(60),
-      0.5,
-      0.5,
-    )));
+    let probe_pool = Arc::new(Mutex::new(PoolState {
+      pool: ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
+      metrics: Recorder::new(),
+    }));
     let rif_distribution = Arc::new(Mutex::new(RifDistribution::new(10, 0.5)));
-    let recorder = Arc::new(Mutex::new(Recorder::new(
-      Arc::new(MockEnvoyLbConfig::new()),
-    )));
+    let recorder = Arc::new(Mutex::new(ProbeRecorder::default()));
     let prober = Prober::new(1.0, probe_pool.clone(), rif_distribution.clone(), recorder);
     assert_eq!(prober.probe_rate_remainder, 0.0);
     assert_eq!(prober.probe_rate, 1.0);
