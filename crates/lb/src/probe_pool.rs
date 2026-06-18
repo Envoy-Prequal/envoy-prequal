@@ -120,7 +120,7 @@ impl ProbePool {
         "Calculated b_reuse is very big or infinite, decrease r_remove, increase probe rate, \
          reduce pool size, or increase num_replicas if this is unintended."
       );
-      self.b_reuse = f32::MAX;
+      self.b_reuse = 1.0;
       return;
     }
     let b_reuse = (1.0 + self.reuse_delta as f64) / denominator;
