@@ -112,6 +112,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
   }
 }
 
+#[allow(dead_code)] // metrics-off A/B variant: commit path removed, so these are unread
 struct PrequalLoadBalancer {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   lb_config: Arc<LbConfig>,
@@ -199,6 +200,7 @@ impl PrequalLoadBalancer {
 
   /// Returns true for the single worker elected to flush this interval, advancing
   /// the shared deadline so the next flush is at least `COMMIT_INTERVAL_NS` later.
+  #[allow(dead_code)] // metrics-off A/B variant: commit path removed from choose_host
   fn should_commit(&self, now: Instant) -> bool {
     let elapsed = now.saturating_duration_since(self.commit_start).as_nanos() as u64;
     let deadline = self.commit_deadline.load(Ordering::Relaxed);
@@ -239,13 +241,8 @@ impl PrequalLoadBalancer {
       self.backup_selection(healthy_host_count, &mut state.metrics)
     };
 
-    // Commit done before, so that this call is included in the measured time
-    if self.should_commit(t0)
-      && let Some(stats) = &self.lb_stats
-    {
-      let mut probe = self.recorder.lock();
-      state.metrics.commit_recorded(envoy_lb, self.envoy_lb_config.as_ref(), stats, &mut probe);
-    }
+    // A/B (metrics-off variant): the periodic should_commit + commit_recorded FFI
+    // flush is removed to isolate its tail-latency cost. In-memory recording is kept.
     state.metrics.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
 
     Some(HostSelection::at_default_priority(selected_index))
