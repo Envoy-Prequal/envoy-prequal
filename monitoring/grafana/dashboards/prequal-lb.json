@@ -277,7 +277,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_responder_probe_handle_us_bucket{job=\"service_sidecars\"}[10s])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_responder_probe_handle_us_bucket{job=\"envoy\"}[10s])))",
           "legendFormat": "server p99 (handle)",
           "range": true,
           "refId": "D"
@@ -1140,7 +1140,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "avg(quantile_over_time(0.5, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s]))",
+          "expr": "avg(quantile_over_time(0.5, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"}[30s]))",
           "legendFormat": "cluster RIF p50",
           "range": true,
           "refId": "B"
@@ -1151,7 +1151,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "avg(quantile_over_time(0.95, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s]))",
+          "expr": "avg(quantile_over_time(0.95, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"}[30s]))",
           "legendFormat": "cluster RIF p95",
           "range": true,
           "refId": "C"
@@ -1162,7 +1162,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max(quantile_over_time(0.99, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s]))",
+          "expr": "max(quantile_over_time(0.99, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"}[30s]))",
           "legendFormat": "cluster RIF p99",
           "range": true,
           "refId": "D"
@@ -1731,7 +1731,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "envoy_dynamicmodulescustom_prequal_lb_rif_threshold{job=\"envoy\"} - on() group_left() quantile(0.6, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"})",
+          "expr": "envoy_dynamicmodulescustom_prequal_lb_rif_threshold{job=\"envoy\"} - on() group_left() quantile(0.6, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"})",
           "legendFormat": "estimate − actual (q_rif=0.6)",
           "range": true,
           "refId": "A"
