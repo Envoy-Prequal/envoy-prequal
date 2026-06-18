@@ -162,7 +162,9 @@ impl Prober {
             let st = &mut *pool;
             st.pool.push(entry, &mut st.metrics);
           }
-          recorder.lock().record_probe_ok(replica.index as u32, probe_result.rtt_us);
+          recorder
+            .lock()
+            .record_probe_ok(replica.index as u32, probe_result.rtt_us);
         },
         Err(err) => {
           let mut rec = recorder.lock();
