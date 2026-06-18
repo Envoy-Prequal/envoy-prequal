@@ -42,7 +42,7 @@ const INITIAL_BUCKETS: usize = 1 << 10;
 const BUCKET_CAPACITY: usize = 256;
 const WINDOW: Duration = Duration::from_millis(1000);
 
-type Ring = boxcar::Vec<RwLock<VecDeque<Sample>>>;
+pub type Ring = boxcar::Vec<RwLock<VecDeque<Sample>>>;
 
 struct State {
   rif: AtomicU32,
@@ -96,9 +96,9 @@ impl State {
 static STATE: OnceLock<State> = OnceLock::new();
 
 #[derive(Clone, Copy)]
-struct Sample {
-  finished_at: Instant,
-  latency_us: u32,
+pub struct Sample {
+  pub finished_at: Instant,
+  pub latency_us: u32,
 }
 
 fn state() -> &'static State {
@@ -184,7 +184,31 @@ fn record_sample(r: &Ring, rif: u32, latency_us: u32, now: Instant) {
 /// than 3 such samples exist, or 0 when no samples exist.
 pub fn probe_response() -> ProbePayload {
   let s = state();
-  compute_probe(&s.ring, s.current_rif(), Instant::now())
+  compute_probe_mean(&s.ring, s.current_rif(), Instant::now())
+}
+
+/// Exposed for benchmarks.
+pub fn bench_compute_probe_median(ring: &Ring, rif: u32, now: Instant) -> ProbePayload {
+  compute_probe(ring, rif, now)
+}
+
+/// Exposed for benchmarks.
+pub fn bench_compute_probe_mean(ring: &Ring, rif: u32, now: Instant) -> ProbePayload {
+  compute_probe_mean(ring, rif, now)
+}
+
+/// Exposed for benchmarks.
+pub fn bench_record_sample(ring: &Ring, rif: u32, latency_us: u32, now: Instant) {
+  record_sample(ring, rif, latency_us, now)
+}
+
+/// Exposed for benchmarks.
+pub fn bench_new_ring() -> Ring {
+  let ring = Ring::new();
+  for _ in 0 .. INITIAL_BUCKETS {
+    ring.push(RwLock::new(VecDeque::new()));
+  }
+  ring
 }
 
 /// Computes a probe payload from `r` for in-flight count `cur` as of `now`.
@@ -237,6 +261,47 @@ fn compute_probe(ring: &Ring, rif: u32, now: Instant) -> ProbePayload {
 fn median<A: smallvec::Array<Item = u32>>(v: &mut SmallVec<A>) -> u32 {
   let mid = v.len() / 2;
   *v.select_nth_unstable(mid).1
+}
+
+/// Variant of [`compute_probe`] that uses a rolling mean instead of median.
+/// No sort required; O(n) scan only.
+fn compute_probe_mean(ring: &Ring, rif: u32, now: Instant) -> ProbePayload {
+  let rif = rif.min(MAX_RIF);
+  let rif_lo = rif.saturating_sub(1);
+  let rif_hi = rif.saturating_add(1).min(MAX_RIF);
+
+  let mut sum: u64 = 0;
+  let mut count: u64 = 0;
+  for i in rif_lo ..= rif_hi {
+    if let Some(bucket) = ring.get(i as usize) {
+      let guard = bucket.read();
+      for sample in guard.iter() {
+        if now.duration_since(sample.finished_at) <= WINDOW {
+          sum += sample.latency_us as u64;
+          count += 1;
+        }
+      }
+    }
+  }
+
+  let latency_us = if count >= 3 {
+    (sum / count) as u32
+  } else {
+    let mut all_sum: u64 = 0;
+    let mut all_count: u64 = 0;
+    for (_, bucket) in ring.iter() {
+      let guard = bucket.read();
+      for sample in guard.iter() {
+        if now.duration_since(sample.finished_at) <= WINDOW {
+          all_sum += sample.latency_us as u64;
+          all_count += 1;
+        }
+      }
+    }
+    if all_count == 0 { 0 } else { (all_sum / all_count) as u32 }
+  };
+
+  ProbePayload { rif, latency_us }
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 prequal-lb = { path = "../lb" }
+prequal-responder = { path = "../responder" }
 rand.workspace = true
 
 [dev-dependencies]
@@ -12,4 +13,8 @@ criterion = "0.7"
 
 [[bench]]
 name = "probe_pool"
+harness = false
+
+[[bench]]
+name = "responder_state"
 harness = false

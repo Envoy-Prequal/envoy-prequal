@@ -1,6 +1,6 @@
 #![allow(unpredictable_function_pointer_comparisons)]
 
-mod state;
+pub mod state;
 
 use envoy_proxy_dynamic_modules_rust_sdk::*;
 use std::time::Instant;
