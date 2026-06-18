@@ -239,14 +239,29 @@ impl PrequalLoadBalancer {
       self.backup_selection(healthy_host_count, &mut state.metrics)
     };
 
-    // Commit done before, so that this call is included in the measured time
-    if self.should_commit(t0)
+    // When elected to flush this interval, snapshot the accumulated metrics out
+    // of both recorders with a cheap `mem::take` (leaving fresh ones for other
+    // workers), then push them to the Envoy ABI AFTER releasing the locks below —
+    // so the hot pool lock is never held across the FFI calls. Trade-off: if a
+    // metric flush is rejected (Frozen/MetricNotFound) the snapshot's deltas are
+    // dropped instead of retried next interval.
+    let pending_commit = if self.lb_stats.is_some() && self.should_commit(t0) {
+      Some((
+        std::mem::take(&mut state.metrics),
+        std::mem::take(&mut *self.recorder.lock()),
+      ))
+    } else {
+      None
+    };
+
+    state.metrics.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
+    drop(pool);
+
+    if let Some((mut metrics, mut probe)) = pending_commit
       && let Some(stats) = &self.lb_stats
     {
-      let mut probe = self.recorder.lock();
-      state.metrics.commit_recorded(envoy_lb, self.envoy_lb_config.as_ref(), stats, &mut probe);
+      metrics.commit_recorded(envoy_lb, self.envoy_lb_config.as_ref(), stats, &mut probe);
     }
-    state.metrics.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
 
     Some(HostSelection::at_default_priority(selected_index))
   }
