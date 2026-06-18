@@ -43,10 +43,22 @@ enum EvictionRule {
   Worst,
 }
 
-
-
-// Pool of probe responses used by the replica selector.
-
+/// Pool of probe responses used by the replica selector.
+///
+/// Invariants:
+/// - `entries.len()` is less than or equal to `max_size`
+/// - `entries` contains at most one entry per replica, identified by `replica_idx`
+/// - `max_size` is greater than 0
+/// - `max_age` is greater than 0
+/// - `reuse_delta` is finite and greater than or equal to -1
+/// - `b_reuse` is finite and greater than or equal to 1.0
+/// - `b_reuse_remainder` is greater than or equal to 0 and less than 1
+/// - `r_remove` is finite and greater than or equal to 0
+/// - `r_remove_remainder` is finite and greater than or equal to 0 and less than 1
+/// - `lower_bound_received_at` is less than or equal to the `received_at` of all entries in the
+///   pool
+///
+/// Destructor never panics
 pub struct ProbePool {
   entries: Vec<ProbeEntry>,
   max_size: usize,
