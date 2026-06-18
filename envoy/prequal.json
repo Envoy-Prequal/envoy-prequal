@@ -3,6 +3,6 @@
   "probe_rate": 2.0,
   "pool_size": 8,
   "max_age_ms": 100,
-  "r_remove": 0.5,
+  "r_remove": 0,
   "reuse_delta": -1.0
 }
