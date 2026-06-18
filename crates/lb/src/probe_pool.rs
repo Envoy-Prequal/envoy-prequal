@@ -43,48 +43,6 @@ enum EvictionRule {
   Worst,
 }
 
-
-/// Pool of probe responses used by the replica selector.
-///
-/// Invariants:
-/// - `entries.len()` is less than or equal to `max_size`
-/// - `max_size` is greater than 0
-/// - `max_age` is greater than 0
-/// - `reuse_delta` is finite and greater than or equal to -1
-/// - `b_reuse` is finite and greater than or equal to 1.0
-/// - `b_reuse_remainder` is greater than or equal to 0 and less than 1
-/// - `r_remove` is finite and greater than or equal to 0
-/// - `r_remove_remainder` is finite and greater than or equal to 0 and less than 1
-/// - `lower_bound_received_at` is less than or equal to the `received_at` of all entries in the
-///   pool
-///
-/// `reuse_delta > 0` governs the net rate at which probes accumulate in the pool,
-/// `probe_rate` is the probing rate per query (r_probe in the paper), and
-/// `r_remove` is the configured per-query removal rate. Degenerate inputs
-/// (zero replicas, zero probe rate, or a non-positive denominator) produce
-/// non-finite intermediate values that `f64::max` resolves back to the 1.0
-/// floor.
-fn calculate_b_reuse(
-  pool_size: usize,
-  num_replicas: usize,
-  probe_rate: f32,
-  r_remove: f32,
-  reuse_delta: f32,
-) -> f32 {
-  let denominator = (1.0 - pool_size as f32 / num_replicas as f32) * probe_rate - r_remove;
-  if denominator <= 0.01 {
-    envoy_log_warn!(
-      "Calculated b_reuse is very big or infinite, decrease r_remove, increase probe rate, reduce \
-       pool size, or increase num_replicas if this is unintended."
-    );
-    return f32::MAX;
-  }
-  let b_reuse = (1.0 + reuse_delta) / denominator;
-  // Clamp to f32::MAX so it can never return infinity, which would corrupts next_budget.
-  b_reuse.clamp(1.0, f32::MAX)
-}
-
-
 // Pool of probe responses used by the replica selector.
 
 pub struct ProbePool {
@@ -143,14 +101,21 @@ impl ProbePool {
   /// - `b_reuse` is finite and 1.0 <= b_reuse <= f32::MAX
   ///
   /// This method never panics.
-  pub fn refresh_b_reuse(&mut self, num_replicas: usize, probe_rate: f32) {
-    self.b_reuse = calculate_b_reuse(
-      self.max_size,
-      num_replicas,
-      probe_rate,
-      self.r_remove,
-      self.reuse_delta,
-    );
+  pub fn refresh_b_reuse(&mut self, num_replicas: usize, probe_rate: f64) {
+    debug_assert!(probe_rate.is_finite() && probe_rate >= 0.0);
+    let denominator =
+      (1.0 - self.max_size as f64 / num_replicas as f64) * probe_rate - self.r_remove as f64;
+    if denominator.is_nan() || denominator <= 0.01 {
+      envoy_log_warn!(
+        "Calculated b_reuse is very big or infinite, decrease r_remove, increase probe rate, \
+         reduce pool size, or increase num_replicas if this is unintended."
+      );
+      self.b_reuse = 1.0;
+      return;
+    }
+    let b_reuse = (1.0 + self.reuse_delta as f64) / denominator;
+    // Clamp to f32::MAX so it can never return infinity, which would corrupts next_budget.
+    self.b_reuse = b_reuse.max(1.0).min(f32::MAX as f64) as f32;
   }
 
   /// Useful method for testing scenarios, to set b_reuse explicitly without calling
@@ -242,7 +207,6 @@ impl ProbePool {
     Some(selected_replica_idx)
   }
 
-
   /// Returns a read-only iterator over the current entries.
   ///
   /// This method never panics
@@ -297,7 +261,7 @@ impl ProbePool {
   /// This method never panics so long as `impl PoolRecorder` never panics.
   fn evict_per_query(&mut self, rif_threshold: u32, recorder: &mut impl PoolRecorder) {
     let remove_count = self.next_remove_count();
-    for _ in 0 .. remove_count.min(self.entries.len() as u32) {
+    for _ in 0..remove_count.min(self.entries.len() as u32) {
       self.next_eviction_rule = match self.next_eviction_rule {
         EvictionRule::Oldest => {
           self.remove_oldest(recorder);
@@ -310,7 +274,6 @@ impl ProbePool {
       }
     }
   }
-
 
   /// Evict probes that have been received too long ago. Returns how many were
   /// dropped. Skips the scan when the oldest known probe is still within
@@ -363,7 +326,7 @@ impl ProbePool {
   pub fn remove_replica(&mut self, replica_idx: u32, recorder: &mut impl PoolRecorder) {
     let before = self.entries.len();
     self.entries.retain(|p| p.replica_idx != replica_idx);
-    for _ in 0 .. (before - self.entries.len()) {
+    for _ in 0..(before - self.entries.len()) {
       recorder.record_replica_removal_eviction();
     }
   }
@@ -438,7 +401,7 @@ impl ProbePool {
       (pos, HclClassification::Hot)
     } else {
       // Otherwise, the cold probe with the lowest latency is chosen
-      let (pos, _) = self.entries[.. boundary_index]
+      let (pos, _) = self.entries[..boundary_index]
         .iter()
         .enumerate()
         .min_by_key(|(_, a)| a.latency_us)
@@ -464,7 +427,7 @@ impl ProbePool {
 
     if boundary_index < self.entries.len() {
       // If there are hot probes, we pick the one with the highest RIF
-      let (pos, _) = self.entries[boundary_index ..]
+      let (pos, _) = self.entries[boundary_index..]
         .iter()
         .enumerate()
         .max_by_key(|(_, a)| a.rif)
@@ -776,11 +739,11 @@ mod tests {
     let boundary = p.partition_cold_hot(60, &mut rec);
     assert_eq!(boundary, 3);
 
-    let cold_replicas: Vec<u32> = p.entries[.. boundary]
+    let cold_replicas: Vec<u32> = p.entries[..boundary]
       .iter()
       .map(|e| e.replica_idx)
       .collect();
-    let hot_replicas: Vec<u32> = p.entries[boundary ..]
+    let hot_replicas: Vec<u32> = p.entries[boundary..]
       .iter()
       .map(|e| e.replica_idx)
       .collect();

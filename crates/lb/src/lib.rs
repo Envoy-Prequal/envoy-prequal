@@ -21,7 +21,6 @@ fn program_init() -> bool {
   true
 }
 
-
 fn new_lb_config(
   _name: &str,
   _config: &[u8],
@@ -105,7 +104,7 @@ struct PrequalLoadBalancer {
   probe_pool: Arc<Mutex<ProbePool>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober: Prober,
-  probe_rate: f32,
+  probe_rate: f64,
   lb_stats: Option<Arc<LbStats>>,
   recorder: Arc<Mutex<Recorder>>,
 }
