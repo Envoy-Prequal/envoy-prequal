@@ -42,6 +42,9 @@ fn new_lb_config(
   let lb_config = config::load()?;
 
   let lb_stats = LbStats::register(&*envoy_lb_config);
+  if let Some(stats) = &lb_stats {
+    stats.publish_config(&*envoy_lb_config, lb_config.effective_q_rif());
+  }
 
   Some(Box::new(PrequalLbConfig {
     envoy_lb_config: envoy_lb_config.clone(),

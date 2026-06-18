@@ -4,6 +4,7 @@ use envoy_proxy_dynamic_modules_rust_sdk::{
   EnvoyCounterId,
   EnvoyCounterVecId,
   EnvoyGaugeId,
+  EnvoyGaugeVecId,
   EnvoyHistogramId,
   EnvoyLbConfig,
   EnvoyLoadBalancer,
@@ -50,6 +51,13 @@ pub struct PoolStats {
   pub rif_threshold: EnvoyGaugeId,
 }
 
+/// Static label-only info gauges describing the active configuration. Lets
+/// dashboards read tunables (e.g. derive the `q_rif` quantile a panel must
+/// compare against) instead of hardcoding them and silently drifting.
+pub struct ConfigStats {
+  pub q_rif: EnvoyGaugeVecId,
+}
+
 /// Envoy stat handles for the Prequal LB, all namespaced `prequal_lb_*`.
 pub struct LbStats {
   pub recovered_panics: EnvoyCounterId, // Can be refactored later to be part of something
@@ -57,6 +65,7 @@ pub struct LbStats {
   pub select: SelectStats,
   pub evict: EvictStats,
   pub pool: PoolStats,
+  pub config: ConfigStats,
 }
 
 impl LbStats {
@@ -80,6 +89,11 @@ impl LbStats {
     let histogram = |suffix| {
       envoy_config
         .define_histogram(&format!("prequal_lb_{suffix}"))
+        .ok()
+    };
+    let gauge_vec = |suffix, labels: &[&str]| {
+      envoy_config
+        .define_gauge_vec(&format!("prequal_lb_{suffix}"), labels)
         .ok()
     };
 
@@ -116,7 +130,20 @@ impl LbStats {
         size_cold: gauge("pool_size_cold")?,
         rif_threshold: gauge("rif_threshold")?,
       },
+      config: ConfigStats {
+        q_rif: gauge_vec("q_rif", &["q_rif"])?,
+      },
     }))
+  }
+
+  /// Publishes the active configuration as label-only info gauges. Call once
+  /// after `register`. Emits `prequal_lb_q_rif{q_rif="0.60"} 1` so a dashboard
+  /// variable can read the configured quantile via `label_values` and feed it
+  /// to PromQL's `quantile()` — keeping panels aligned with the running config.
+  pub fn publish_config(&self, envoy_config: &dyn EnvoyLbConfig, q_rif: f32) {
+    let label = format!("{q_rif:.2}");
+    let result = envoy_config.set_gauge_vec(self.config.q_rif, &[&label], 1);
+    handle_metric_result(result, self.config.q_rif.0, "gauge_vec");
   }
 }
 
@@ -458,8 +485,13 @@ mod tests {
   #[test]
   fn register_defines_all_stats() {
     let mut cfg = MockEnvoyLbConfig::new();
-    let (counters, counter_vecs, gauges, hists): (NameLog, NameLog, NameLog, NameLog) =
-      Default::default();
+    let (counters, counter_vecs, gauges, gauge_vecs, hists): (
+      NameLog,
+      NameLog,
+      NameLog,
+      NameLog,
+      NameLog,
+    ) = Default::default();
 
     let log = Arc::clone(&counters);
     cfg
@@ -487,6 +519,16 @@ mod tests {
       .returning(move |name| {
         log.lock().unwrap().push(name.to_string());
         Ok(EnvoyGaugeId(0))
+      });
+
+    let log = Arc::clone(&gauge_vecs);
+    cfg
+      .expect_define_gauge_vec()
+      .times(1 ..)
+      .returning(move |name, labels| {
+        assert_eq!(labels, &["q_rif"]);
+        log.lock().unwrap().push(name.to_string());
+        Ok(EnvoyGaugeVecId(0))
       });
 
     let log = Arc::clone(&hists);
@@ -537,6 +579,7 @@ mod tests {
         "prequal_lb_rif_threshold"
       ]
     );
+    assert_eq!(sorted(&gauge_vecs), ["prequal_lb_q_rif"]);
     assert_eq!(
       sorted(&hists),
       [
