@@ -435,7 +435,8 @@ impl Recorder {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use envoy_proxy_dynamic_modules_rust_sdk::{MockEnvoyLbConfig, abi};
+  use envoy_proxy_dynamic_modules_rust_sdk::{MockEnvoyLbConfig, MockEnvoyLoadBalancer, abi};
+  use std::collections::HashMap;
   use std::sync::Mutex;
 
   /// Records every stat name a mock method is asked to define, so the test can
@@ -548,5 +549,406 @@ mod tests {
       .times(1)
       .returning(|_| Err(abi::envoy_dynamic_module_type_metrics_result::Frozen));
     assert!(LbStats::register(&cfg).is_none());
+  }
+
+  #[derive(Debug, PartialEq, Eq, Clone)]
+  enum RecordedCall {
+    Inc(String, u64),
+    IncVec(String, String, u64),
+    SetGauge(String, u64),
+    RecordHist(String, u64),
+  }
+
+  #[test]
+  fn commit_recorded_success_resets_and_sends_metrics() {
+    let mut cfg = MockEnvoyLbConfig::new();
+    let mut envoy_lb = MockEnvoyLoadBalancer::new();
+
+    let counter_names = Arc::new(Mutex::new(HashMap::<usize, String>::new()));
+    let counter_vec_names = Arc::new(Mutex::new(HashMap::<usize, String>::new()));
+    let gauge_names = Arc::new(Mutex::new(HashMap::<usize, String>::new()));
+    let hist_names = Arc::new(Mutex::new(HashMap::<usize, String>::new()));
+
+    let next_counter_id = Arc::new(Mutex::new(100));
+    let next_counter_vec_id = Arc::new(Mutex::new(200));
+    let next_gauge_id = Arc::new(Mutex::new(300));
+    let next_hist_id = Arc::new(Mutex::new(400));
+
+    {
+      let names = Arc::clone(&counter_names);
+      let id_gen = Arc::clone(&next_counter_id);
+      cfg.expect_define_counter().returning(move |name| {
+        let mut id = id_gen.lock().unwrap();
+        let val = *id;
+        names.lock().unwrap().insert(val, name.to_string());
+        *id += 1;
+        Ok(EnvoyCounterId(val))
+      });
+
+      let names = Arc::clone(&counter_vec_names);
+      let id_gen = Arc::clone(&next_counter_vec_id);
+      cfg
+        .expect_define_counter_vec()
+        .returning(move |name, _labels| {
+          let mut id = id_gen.lock().unwrap();
+          let val = *id;
+          names.lock().unwrap().insert(val, name.to_string());
+          *id += 1;
+          Ok(EnvoyCounterVecId(val))
+        });
+
+      let names = Arc::clone(&gauge_names);
+      let id_gen = Arc::clone(&next_gauge_id);
+      cfg.expect_define_gauge().returning(move |name| {
+        let mut id = id_gen.lock().unwrap();
+        let val = *id;
+        names.lock().unwrap().insert(val, name.to_string());
+        *id += 1;
+        Ok(EnvoyGaugeId(val))
+      });
+
+      let names = Arc::clone(&hist_names);
+      let id_gen = Arc::clone(&next_hist_id);
+      cfg.expect_define_histogram().returning(move |name| {
+        let mut id = id_gen.lock().unwrap();
+        let val = *id;
+        names.lock().unwrap().insert(val, name.to_string());
+        *id += 1;
+        Ok(EnvoyHistogramId(val))
+      });
+    }
+
+    let lb_stats = LbStats::register(&cfg).unwrap();
+
+    let calls = Arc::new(Mutex::new(Vec::<RecordedCall>::new()));
+
+    {
+      let names = Arc::clone(&counter_names);
+      let log = Arc::clone(&calls);
+      cfg.expect_increment_counter().returning(move |id, n| {
+        let name = names.lock().unwrap().get(&id.0).cloned().unwrap();
+        log.lock().unwrap().push(RecordedCall::Inc(name, n));
+        Ok(())
+      });
+
+      let names = Arc::clone(&counter_vec_names);
+      let log = Arc::clone(&calls);
+      cfg
+        .expect_increment_counter_vec()
+        .returning(move |id, labels, n| {
+          let name = names.lock().unwrap().get(&id.0).cloned().unwrap();
+          let label = labels.first().cloned().unwrap_or("").to_string();
+          log
+            .lock()
+            .unwrap()
+            .push(RecordedCall::IncVec(name, label, n));
+          Ok(())
+        });
+
+      let names = Arc::clone(&gauge_names);
+      let log = Arc::clone(&calls);
+      cfg.expect_set_gauge().returning(move |id, v| {
+        let name = names.lock().unwrap().get(&id.0).cloned().unwrap();
+        log.lock().unwrap().push(RecordedCall::SetGauge(name, v));
+        Ok(())
+      });
+
+      let names = Arc::clone(&hist_names);
+      let log = Arc::clone(&calls);
+      cfg
+        .expect_record_histogram_value()
+        .returning(move |id, sample| {
+          let name = names.lock().unwrap().get(&id.0).cloned().unwrap();
+          log
+            .lock()
+            .unwrap()
+            .push(RecordedCall::RecordHist(name, sample));
+          Ok(())
+        });
+    }
+
+    envoy_lb
+      .expect_get_healthy_host_address()
+      .returning(|_priority, index| match index {
+        0 => Some("10.0.0.1:80".to_string()),
+        1 => Some("10.0.0.2:80".to_string()),
+        2 => Some("10.0.0.3:80".to_string()),
+        3 => Some("10.0.0.4:80".to_string()),
+        _ => None,
+      });
+
+    let mut recorder = Recorder::new();
+    let mut probe_recorder = ProbeRecorder::default();
+
+    // Populate data
+    recorder.record_recovery_from_panic();
+
+    recorder.record_hcl_selection(0, HclClassification::Hot);
+    recorder.record_hcl_selection(1, HclClassification::Cold);
+
+    // Call record_random_fallback and probe recording methods multiple times
+    // to test both branches of the sizing check.
+    recorder.record_random_fallback(1);
+    recorder.record_random_fallback(1);
+    // Also record replica index 4, which will fall back to "Unknown" because index 4 address
+    // returns None.
+    recorder.record_random_fallback(4);
+
+    recorder.record_choose_host_latency(45);
+    recorder.record_choose_host_latency(55);
+
+    recorder.record_oldest_eviction(500);
+    // Cover worst evictions for both Hot and Cold classifications
+    recorder.record_worst_eviction(HclClassification::Hot);
+    recorder.record_worst_eviction(HclClassification::Cold);
+
+    recorder.record_expired_eviction(3);
+    recorder.record_used_eviction();
+    recorder.record_replica_removal_eviction();
+
+    // Test record_size separate from partition
+    recorder.record_size(8);
+    assert_eq!(recorder.size, 8);
+
+    recorder.record_partition(10, 4, 150);
+
+    // Record probes multiple times to test both branches of "replica as usize >=
+    // self.sent/ok/failed/timeout.len()"
+    // 1. Sent
+    probe_recorder.record_probe_sent(0); // triggers resize (size becomes 1)
+    probe_recorder.record_probe_sent(0); // false branch
+
+    // 2. Ok
+    probe_recorder.record_probe_ok(1, 120); // triggers resize (size becomes 2)
+    probe_recorder.record_probe_ok(1, 100); // false branch
+
+    // 3. Failed
+    probe_recorder.record_probe_failed(2); // triggers resize (size becomes 3)
+    probe_recorder.record_probe_failed(2); // false branch
+
+    // 4. Timeout
+    probe_recorder.record_probe_timeout(3); // triggers resize (size becomes 4)
+    probe_recorder.record_probe_timeout(3); // false branch
+
+    // Commit
+    recorder.commit_recorded(&envoy_lb, &cfg, &lb_stats, &mut probe_recorder);
+
+    // Verify calls
+    let actual_calls = calls.lock().unwrap().clone();
+    let expected_calls = vec![
+      RecordedCall::Inc("prequal_lb_recovered_panics".to_string(), 1),
+      // Probe stats
+      RecordedCall::IncVec(
+        "prequal_lb_probes_sent".to_string(),
+        "10.0.0.1:80".to_string(),
+        2,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_ok".to_string(),
+        "10.0.0.1:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_failed".to_string(),
+        "10.0.0.1:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_timeout".to_string(),
+        "10.0.0.1:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_sent".to_string(),
+        "10.0.0.2:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_ok".to_string(),
+        "10.0.0.2:80".to_string(),
+        2,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_failed".to_string(),
+        "10.0.0.2:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_timeout".to_string(),
+        "10.0.0.2:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_sent".to_string(),
+        "10.0.0.3:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_ok".to_string(),
+        "10.0.0.3:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_failed".to_string(),
+        "10.0.0.3:80".to_string(),
+        2,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_timeout".to_string(),
+        "10.0.0.3:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_sent".to_string(),
+        "10.0.0.4:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_ok".to_string(),
+        "10.0.0.4:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_failed".to_string(),
+        "10.0.0.4:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_probes_timeout".to_string(),
+        "10.0.0.4:80".to_string(),
+        2,
+      ),
+      RecordedCall::RecordHist("prequal_lb_probe_rtt_us".to_string(), 120),
+      RecordedCall::RecordHist("prequal_lb_probe_rtt_us".to_string(), 100),
+      // Select stats (selected)
+      RecordedCall::IncVec(
+        "prequal_lb_select_selected".to_string(),
+        "10.0.0.1:80".to_string(),
+        1,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_select_selected".to_string(),
+        "10.0.0.2:80".to_string(),
+        3,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_select_selected".to_string(),
+        "10.0.0.3:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_select_selected".to_string(),
+        "10.0.0.4:80".to_string(),
+        0,
+      ),
+      RecordedCall::IncVec(
+        "prequal_lb_select_selected".to_string(),
+        "Unknown".to_string(),
+        1,
+      ),
+      RecordedCall::Inc("prequal_lb_select_hcl".to_string(), 2),
+      RecordedCall::Inc("prequal_lb_select_hcl_hot".to_string(), 1),
+      RecordedCall::Inc("prequal_lb_select_hcl_cold".to_string(), 1),
+      RecordedCall::Inc("prequal_lb_select_random_fallback".to_string(), 3),
+      RecordedCall::RecordHist("prequal_lb_choose_host_latency_us".to_string(), 45),
+      RecordedCall::RecordHist("prequal_lb_choose_host_latency_us".to_string(), 55),
+      // Evict stats
+      RecordedCall::Inc("prequal_lb_evict_oldest".to_string(), 1),
+      RecordedCall::SetGauge("prequal_lb_evict_oldest_age".to_string(), 500),
+      RecordedCall::Inc("prequal_lb_evict_worst".to_string(), 2),
+      RecordedCall::Inc("prequal_lb_evict_worst_hot".to_string(), 1),
+      RecordedCall::Inc("prequal_lb_evict_worst_cold".to_string(), 1),
+      RecordedCall::Inc("prequal_lb_evict_expired".to_string(), 3),
+      RecordedCall::Inc("prequal_lb_evict_used".to_string(), 1),
+      RecordedCall::Inc("prequal_lb_evict_replica_removal".to_string(), 1),
+      // Pool stats
+      RecordedCall::SetGauge("prequal_lb_pool_size".to_string(), 10),
+      RecordedCall::SetGauge("prequal_lb_pool_size_hot".to_string(), 6),
+      RecordedCall::SetGauge("prequal_lb_pool_size_cold".to_string(), 4),
+      RecordedCall::SetGauge("prequal_lb_rif_threshold".to_string(), 150),
+    ];
+
+    assert_eq!(actual_calls, expected_calls);
+
+    // Verify resets
+    assert_eq!(recorder.recovered_panics, 0);
+    assert_eq!(recorder.hcl, 0);
+    assert_eq!(recorder.hcl_hot, 0);
+    assert_eq!(recorder.hcl_cold, 0);
+    assert_eq!(recorder.random_fallback, 0);
+    assert!(recorder.choose_host_latency_us.is_empty());
+    assert_eq!(recorder.oldest, 0);
+    assert_eq!(recorder.worst, 0);
+    assert_eq!(recorder.worst_hot, 0);
+    assert_eq!(recorder.worst_cold, 0);
+    assert_eq!(recorder.expired, 0);
+    assert_eq!(recorder.used, 0);
+    assert_eq!(recorder.replica_removal, 0);
+    assert_eq!(recorder.selected, vec![0, 0, 0, 0, 0]);
+
+    assert_eq!(probe_recorder.sent, vec![0, 0, 0, 0]);
+    assert_eq!(probe_recorder.ok, vec![0, 0, 0, 0]);
+    assert_eq!(probe_recorder.failed, vec![0, 0, 0, 0]);
+    assert_eq!(probe_recorder.timeout, vec![0, 0, 0, 0]);
+    assert!(probe_recorder.rtt_us.is_empty());
+  }
+
+  #[test]
+  fn commit_recorded_keeps_metrics_on_failure() {
+    let mut cfg = MockEnvoyLbConfig::new();
+    let mut envoy_lb = MockEnvoyLoadBalancer::new();
+
+    cfg
+      .expect_define_counter()
+      .returning(|_| Ok(EnvoyCounterId(1)));
+    cfg
+      .expect_define_counter_vec()
+      .returning(|_, _| Ok(EnvoyCounterVecId(2)));
+    cfg.expect_define_gauge().returning(|_| Ok(EnvoyGaugeId(3)));
+    cfg
+      .expect_define_histogram()
+      .returning(|_| Ok(EnvoyHistogramId(4)));
+
+    let lb_stats = LbStats::register(&cfg).unwrap();
+
+    // Verify handling other error types like MetricNotFound and InvalidLabels
+    cfg
+      .expect_increment_counter()
+      .returning(|_, _| Err(abi::envoy_dynamic_module_type_metrics_result::MetricNotFound));
+    cfg
+      .expect_increment_counter_vec()
+      .returning(|_, _, _| Err(abi::envoy_dynamic_module_type_metrics_result::InvalidLabels));
+    cfg
+      .expect_set_gauge()
+      .returning(|_, _| Err(abi::envoy_dynamic_module_type_metrics_result::Frozen));
+    cfg
+      .expect_record_histogram_value()
+      .returning(|_, _| Err(abi::envoy_dynamic_module_type_metrics_result::Frozen));
+
+    envoy_lb
+      .expect_get_healthy_host_address()
+      .returning(|_, _| Some("10.0.0.1:80".to_string()));
+
+    let mut recorder = Recorder::new();
+    let mut probe_recorder = ProbeRecorder::default();
+
+    // Populate data
+    recorder.record_recovery_from_panic();
+    recorder.record_hcl_selection(0, HclClassification::Hot);
+    recorder.record_choose_host_latency(45);
+    probe_recorder.record_probe_sent(0);
+    probe_recorder.record_probe_ok(0, 120);
+
+    // Commit
+    recorder.commit_recorded(&envoy_lb, &cfg, &lb_stats, &mut probe_recorder);
+
+    // Verify nothing got reset because updates failed
+    assert_eq!(recorder.recovered_panics, 1);
+    assert_eq!(recorder.hcl, 1);
+    assert_eq!(recorder.hcl_hot, 1);
+    assert_eq!(recorder.choose_host_latency_us, vec![45]);
+    assert_eq!(probe_recorder.sent, vec![1]);
+    assert_eq!(probe_recorder.ok, vec![1]);
+    assert_eq!(probe_recorder.rtt_us, vec![120]);
   }
 }
