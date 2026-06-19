@@ -277,17 +277,21 @@ mod tests {
   }
   #[test]
   fn basic_payload_test() {
-    let payload = probe_response();
+    // Use a local `State` instead of the global `STATE` so this test is
+    // independent of, and does not race with, other tests that mutate global
+    // state under `lock_tests()`.
+    let state = State::new();
+
+    let payload = compute_probe(&state.ring, state.current_rif(), Instant::now());
     assert_eq!(payload.rif, 0);
     assert_eq!(payload.latency_us, 0);
 
-    let state = state();
     state.on_job_arrival();
-    let payload = probe_response();
+    let payload = compute_probe(&state.ring, state.current_rif(), Instant::now());
     assert_eq!(payload.rif, 1);
     state.on_job_complete(1, Instant::now());
 
-    let payload = probe_response();
+    let payload = compute_probe(&state.ring, state.current_rif(), Instant::now());
     assert_eq!(payload.rif, 0);
   }
 
