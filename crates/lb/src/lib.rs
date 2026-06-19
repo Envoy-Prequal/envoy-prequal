@@ -47,24 +47,15 @@ fn new_lb_config(
 
   let lb_stats = LbStats::register(&*envoy_lb_config);
 
+  // E5 variant: THREAD-LOCAL probe pool. The probe pool, RIF distribution and
+  // probe recorder are NOT allocated here. Instead each worker thread builds its
+  // own copies in `new_load_balancer` below, so there is no cross-worker mutex
+  // contention on a single shared pool. Only the ABI stats sink (`lb_stats`), the
+  // config, and the commit-election clock stay shared across workers.
   Some(Box::new(PrequalLbConfig {
     envoy_lb_config: envoy_lb_config.clone(),
-    probe_pool: Arc::new(Mutex::new(PoolState {
-      pool: ProbePool::new(
-        lb_config.effective_pool_size(),
-        Duration::from_millis(lb_config.effective_max_age_ms()),
-        lb_config.effective_reuse_delta(),
-        lb_config.effective_r_remove(),
-      ),
-      metrics: Recorder::new(),
-    })),
-    rif_distribution: Arc::new(Mutex::new(RifDistribution::new(
-      lb_config.effective_window_size(),
-      lb_config.effective_q_rif(),
-    ))),
     lb_config: Arc::new(lb_config),
     lb_stats,
-    recorder: Arc::new(Mutex::new(ProbeRecorder::default())),
     commit_start: Instant::now(),
     commit_deadline: Arc::new(AtomicU64::new(0)),
   }))
@@ -75,10 +66,7 @@ declare_load_balancer_init_functions!(program_init, new_lb_config);
 struct PrequalLbConfig {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   lb_config: Arc<LbConfig>,
-  probe_pool: Arc<Mutex<PoolState>>,
-  rif_distribution: Arc<Mutex<RifDistribution>>,
   lb_stats: Option<Arc<LbStats>>,
-  recorder: Arc<Mutex<ProbeRecorder>>,
   commit_start: Instant,
   commit_deadline: Arc<AtomicU64>,
 }
@@ -86,26 +74,38 @@ struct PrequalLbConfig {
 impl LoadBalancerConfig for PrequalLbConfig {
   fn new_load_balancer(&self, envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
     let probe_rate = self.lb_config.effective_probe_rate();
-    self
-      .probe_pool
-      .lock()
-      .pool
-      .refresh_b_reuse(envoy_lb.get_hosts_count(0), probe_rate);
+
+    // Thread-local: build a fresh pool / RIF distribution / probe recorder owned by
+    // this worker thread. The Mutex is retained because the async prober tasks
+    // (running on the shared PROBER_RUNTIME) write into this worker's pool, but the
+    // allocations are no longer shared between workers.
+    let mut pool = ProbePool::new(
+      self.lb_config.effective_pool_size(),
+      Duration::from_millis(self.lb_config.effective_max_age_ms()),
+      self.lb_config.effective_reuse_delta(),
+      self.lb_config.effective_r_remove(),
+    );
+    pool.refresh_b_reuse(envoy_lb.get_hosts_count(0), probe_rate);
+
+    let probe_pool = Arc::new(Mutex::new(PoolState {
+      pool,
+      metrics: Recorder::new(),
+    }));
+    let rif_distribution = Arc::new(Mutex::new(RifDistribution::new(
+      self.lb_config.effective_window_size(),
+      self.lb_config.effective_q_rif(),
+    )));
+    let recorder = Arc::new(Mutex::new(ProbeRecorder::default()));
 
     Box::new(PrequalLoadBalancer {
       envoy_lb_config: self.envoy_lb_config.clone(),
       lb_config: self.lb_config.clone(),
-      probe_pool: self.probe_pool.clone(),
-      rif_distribution: self.rif_distribution.clone(),
-      prober: Prober::new(
-        probe_rate,
-        self.probe_pool.clone(),
-        self.rif_distribution.clone(),
-        self.recorder.clone(),
-      ),
+      probe_pool: probe_pool.clone(),
+      rif_distribution: rif_distribution.clone(),
+      prober: Prober::new(probe_rate, probe_pool, rif_distribution, recorder.clone()),
       probe_rate,
       lb_stats: self.lb_stats.clone(),
-      recorder: self.recorder.clone(),
+      recorder,
       commit_start: self.commit_start,
       commit_deadline: self.commit_deadline.clone(),
     })
