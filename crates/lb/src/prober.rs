@@ -511,36 +511,160 @@ mod tests {
       self.hosts.get(index).cloned().flatten()
     }
 
-    fn get_cluster_name(&self) -> String { todo!() }
-    fn get_hosts_count(&self, _: u32) -> usize { todo!() }
-    fn get_healthy_hosts_count(&self, _: u32) -> usize { todo!() }
-    fn get_degraded_hosts_count(&self, _: u32) -> usize { todo!() }
-    fn get_priority_set_size(&self) -> usize { todo!() }
-    fn get_healthy_host_weight(&self, _: u32, _: usize) -> u32 { todo!() }
-    fn get_host_health(&self, _: u32, _: usize) -> envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health { todo!() }
-    fn get_host_health_by_address(&self, _: &str) -> Option<envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health> { todo!() }
-    fn get_host_address(&self, _: u32, _: usize) -> Option<String> { todo!() }
-    fn get_host_weight(&self, _: u32, _: usize) -> u32 { todo!() }
-    fn get_host_stat(&self, _: u32, _: usize, _: envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_stat) -> u64 { todo!() }
-    fn get_host_locality(&self, _: u32, _: usize) -> Option<(String, String, String)> { todo!() }
-    fn set_host_data(&self, _: u32, _: usize, _: usize) -> bool { todo!() }
-    fn get_host_data(&self, _: u32, _: usize) -> Option<usize> { todo!() }
-    fn get_host_metadata_string(&self, _: u32, _: usize, _: &str, _: &str) -> Option<String> { todo!() }
-    fn get_host_metadata_number(&self, _: u32, _: usize, _: &str, _: &str) -> Option<f64> { todo!() }
-    fn get_host_metadata_bool(&self, _: u32, _: usize, _: &str, _: &str) -> Option<bool> { todo!() }
-    fn get_locality_count(&self, _: u32) -> usize { todo!() }
-    fn get_locality_host_count(&self, _: u32, _: usize) -> usize { todo!() }
-    fn get_locality_host_address(&self, _: u32, _: usize, _: usize) -> Option<String> { todo!() }
-    fn get_locality_weight(&self, _: u32, _: usize) -> u32 { todo!() }
-    fn get_member_update_host_address(&self, _: usize, _: bool) -> Option<String> { todo!() }
-    fn has_context(&self) -> bool { todo!() }
-    fn context_compute_hash_key(&self) -> Option<u64> { todo!() }
-    fn context_get_downstream_headers_size(&self) -> usize { todo!() }
-    fn context_get_downstream_headers(&self) -> Option<Vec<(String, String)>> { todo!() }
-    fn context_get_downstream_header(&self, _: &str, _: usize) -> Option<(String, usize)> { todo!() }
-    fn context_get_host_selection_retry_count(&self) -> u32 { todo!() }
-    fn context_should_select_another_host(&self, _: u32, _: usize) -> bool { todo!() }
-    fn context_get_override_host(&self) -> Option<(String, bool)> { todo!() }
+    fn get_cluster_name(&self) -> String {
+      "mock-cluster".to_string()
+    }
+
+    fn get_hosts_count(&self, _priority: u32) -> usize {
+      self.hosts.len()
+    }
+
+    fn get_healthy_hosts_count(&self, _priority: u32) -> usize {
+      self.hosts.iter().filter(|h| h.is_some()).count()
+    }
+
+    fn get_degraded_hosts_count(&self, _priority: u32) -> usize {
+      0
+    }
+
+    fn get_priority_set_size(&self) -> usize {
+      1
+    }
+
+    fn get_healthy_host_weight(&self, _priority: u32, _index: usize) -> u32 {
+      1
+    }
+
+    fn get_host_health(
+      &self,
+      _priority: u32,
+      _index: usize,
+    ) -> envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health {
+      envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health::Healthy
+    }
+
+    fn get_host_health_by_address(
+      &self,
+      _address: &str,
+    ) -> Option<envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health> {
+      Some(envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health::Healthy)
+    }
+
+    fn get_host_address(&self, _priority: u32, index: usize) -> Option<String> {
+      self.hosts.get(index).cloned().flatten()
+    }
+
+    fn get_host_weight(&self, _priority: u32, _index: usize) -> u32 {
+      1
+    }
+
+    fn get_host_stat(
+      &self,
+      _priority: u32,
+      _index: usize,
+      _stat: envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_stat,
+    ) -> u64 {
+      0
+    }
+
+    fn get_host_locality(&self, _priority: u32, _index: usize) -> Option<(String, String, String)> {
+      None
+    }
+
+    fn set_host_data(&self, _priority: u32, _index: usize, _data: usize) -> bool {
+      true
+    }
+
+    fn get_host_data(&self, _priority: u32, _index: usize) -> Option<usize> {
+      None
+    }
+
+    fn get_host_metadata_string(
+      &self,
+      _priority: u32,
+      _index: usize,
+      _key: &str,
+      _sub_key: &str,
+    ) -> Option<String> {
+      None
+    }
+
+    fn get_host_metadata_number(
+      &self,
+      _priority: u32,
+      _index: usize,
+      _key: &str,
+      _sub_key: &str,
+    ) -> Option<f64> {
+      None
+    }
+
+    fn get_host_metadata_bool(
+      &self,
+      _priority: u32,
+      _index: usize,
+      _key: &str,
+      _sub_key: &str,
+    ) -> Option<bool> {
+      None
+    }
+
+    fn get_locality_count(&self, _priority: u32) -> usize {
+      1
+    }
+
+    fn get_locality_host_count(&self, _priority: u32, _locality_index: usize) -> usize {
+      self.hosts.len()
+    }
+
+    fn get_locality_host_address(
+      &self,
+      _priority: u32,
+      _locality_index: usize,
+      host_index: usize,
+    ) -> Option<String> {
+      self.hosts.get(host_index).cloned().flatten()
+    }
+
+    fn get_locality_weight(&self, _priority: u32, _locality_index: usize) -> u32 {
+      1
+    }
+
+    fn get_member_update_host_address(&self, _index: usize, _is_healthy: bool) -> Option<String> {
+      None
+    }
+
+    fn has_context(&self) -> bool {
+      false
+    }
+
+    fn context_compute_hash_key(&self) -> Option<u64> {
+      None
+    }
+
+    fn context_get_downstream_headers_size(&self) -> usize {
+      0
+    }
+
+    fn context_get_downstream_headers(&self) -> Option<Vec<(String, String)>> {
+      None
+    }
+
+    fn context_get_downstream_header(&self, _key: &str, _index: usize) -> Option<(String, usize)> {
+      None
+    }
+
+    fn context_get_host_selection_retry_count(&self) -> u32 {
+      0
+    }
+
+    fn context_should_select_another_host(&self, _priority: u32, _index: usize) -> bool {
+      false
+    }
+
+    fn context_get_override_host(&self) -> Option<(String, bool)> {
+      None
+    }
   }
 
   #[test]
@@ -572,5 +696,97 @@ mod tests {
     // Note: recorder might not have updated yet because it's async.
     // This test mainly serves as an example of using MockEnvoyLoadBalancer.
     assert!(sent_count <= 2);
+  }
+
+  #[test]
+  fn test_mock_envoy_load_balancer_coverage() {
+    let lb = MockEnvoyLoadBalancer {
+      hosts: vec![Some("1.1.1.1:80".to_string()), Some("2.2.2.2:80".to_string())],
+    };
+
+    // Host/address methods
+    assert_eq!(lb.get_cluster_name(), "mock-cluster");
+    assert_eq!(lb.get_hosts_count(0), 2);
+    assert_eq!(lb.get_healthy_hosts_count(0), 2);
+    assert_eq!(lb.get_degraded_hosts_count(0), 0);
+    assert_eq!(lb.get_priority_set_size(), 1);
+    assert_eq!(lb.get_healthy_host_weight(0, 0), 1);
+    assert_eq!(lb.get_host_address(0, 0), Some("1.1.1.1:80".to_string()));
+    assert_eq!(lb.get_host_weight(0, 0), 1);
+
+    // Health methods
+    assert_eq!(
+      lb.get_host_health(0, 0),
+      envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health::Healthy
+    );
+    assert_eq!(
+      lb.get_host_health_by_address("1.1.1.1:80"),
+      Some(envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health::Healthy)
+    );
+
+    // Stats and data methods
+    assert_eq!(lb.get_host_stat(0, 0, unsafe { std::mem::zeroed() }), 0);
+    assert_eq!(lb.get_host_locality(0, 0), None);
+    assert!(lb.set_host_data(0, 0, 42));
+    assert_eq!(lb.get_host_data(0, 0), None);
+
+    // Metadata methods
+    assert_eq!(lb.get_host_metadata_string(0, 0, "key", "subkey"), None);
+    assert_eq!(lb.get_host_metadata_number(0, 0, "key", "subkey"), None);
+    assert_eq!(lb.get_host_metadata_bool(0, 0, "key", "subkey"), None);
+
+    // Locality methods
+    assert_eq!(lb.get_locality_count(0), 1);
+    assert_eq!(lb.get_locality_host_count(0, 0), 2);
+    assert_eq!(lb.get_locality_host_address(0, 0, 0), Some("1.1.1.1:80".to_string()));
+    assert_eq!(lb.get_locality_host_address(0, 0, 1), Some("2.2.2.2:80".to_string()));
+    assert_eq!(lb.get_locality_weight(0, 0), 1);
+
+    // Member update methods
+    assert_eq!(lb.get_member_update_host_address(0, true), None);
+
+    // Context methods
+    assert!(!lb.has_context());
+    assert_eq!(lb.context_compute_hash_key(), None);
+    assert_eq!(lb.context_get_downstream_headers_size(), 0);
+    assert_eq!(lb.context_get_downstream_headers(), None);
+    assert_eq!(lb.context_get_downstream_header("key", 0), None);
+    assert_eq!(lb.context_get_host_selection_retry_count(), 0);
+    assert!(!lb.context_should_select_another_host(0, 0));
+    assert_eq!(lb.context_get_override_host(), None);
+  }
+
+  #[test]
+  fn test_mock_envoy_load_balancer_with_none_hosts() {
+    let lb = MockEnvoyLoadBalancer {
+      hosts: vec![None, None, Some("1.1.1.1:80".to_string())],
+    };
+
+    // Test that healthy hosts count filters out None values
+    assert_eq!(lb.get_hosts_count(0), 3);
+    assert_eq!(lb.get_healthy_hosts_count(0), 1);
+
+    // Test that None addresses are handled correctly
+    assert_eq!(lb.get_healthy_host_address(0, 0), None);
+    assert_eq!(lb.get_healthy_host_address(0, 1), None);
+    assert_eq!(lb.get_healthy_host_address(0, 2), Some("1.1.1.1:80".to_string()));
+
+    assert_eq!(lb.get_host_address(0, 0), None);
+    assert_eq!(lb.get_locality_host_address(0, 0, 0), None);
+    assert_eq!(lb.get_locality_host_address(0, 0, 2), Some("1.1.1.1:80".to_string()));
+  }
+
+  #[test]
+  fn test_mock_envoy_load_balancer_empty_hosts() {
+    let lb = MockEnvoyLoadBalancer {
+      hosts: vec![],
+    };
+
+    assert_eq!(lb.get_hosts_count(0), 0);
+    assert_eq!(lb.get_healthy_hosts_count(0), 0);
+    assert_eq!(lb.get_priority_set_size(), 1);
+    assert_eq!(lb.get_locality_count(0), 1);
+    assert_eq!(lb.get_locality_host_count(0, 0), 0);
+    assert_eq!(lb.get_healthy_host_address(0, 0), None);
   }
 }
