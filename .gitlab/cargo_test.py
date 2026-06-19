@@ -47,6 +47,8 @@ def ensure_cargo_llvm_cov():
 
 def run_coverage():
     try:
+        env = os.environ.copy()
+        env["RUSTFLAGS"] = env.get("RUSTFLAGS", "") + " --cfg coverage"
         run(
             [
                 "cargo",
@@ -57,6 +59,7 @@ def run_coverage():
                 COVERAGE_XML,
             ],
             cwd=ROOT,
+            env=env,
         )
     except subprocess.CalledProcessError as e:
         print(f"error: cargo llvm-cov failed: {e}", file=sys.stderr)
