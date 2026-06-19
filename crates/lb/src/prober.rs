@@ -213,12 +213,21 @@ mod tests {
   use crate::probe_pool::ProbePool;
   use std::collections::HashSet;
 
-  // Helper to create standard test dependencies
-  fn setup_prober_deps() -> (
+  type TestDeps = (
     Arc<Mutex<PoolState>>,
     Arc<Mutex<RifDistribution>>,
     Arc<Mutex<ProbeRecorder>>,
-  ) {
+  );
+
+  type ProberSetup = (
+    Prober,
+    Arc<Mutex<PoolState>>,
+    Arc<Mutex<RifDistribution>>,
+    Arc<Mutex<ProbeRecorder>>,
+  );
+
+  // Helper to create standard test dependencies
+  fn setup_prober_deps() -> TestDeps {
     (
       Arc::new(Mutex::new(PoolState {
         pool: ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
@@ -229,14 +238,7 @@ mod tests {
     )
   }
 
-  fn setup_prober(
-    rate: f64,
-  ) -> (
-    Prober,
-    Arc<Mutex<PoolState>>,
-    Arc<Mutex<RifDistribution>>,
-    Arc<Mutex<ProbeRecorder>>,
-  ) {
+  fn setup_prober(rate: f64) -> ProberSetup {
     let (pool, rif, rec) = setup_prober_deps();
     let prober = Prober::new(rate, pool.clone(), rif.clone(), rec.clone());
     (prober, pool, rif, rec)
@@ -306,7 +308,7 @@ mod tests {
       1,
     );
 
-    assert!(wait_for_condition(|| recorder.lock().ok.get(0).cloned().unwrap_or(0) > 0, 100).await);
+    assert!(wait_for_condition(|| recorder.lock().ok.first().cloned().unwrap_or(0) > 0, 100).await);
     assert_eq!(rif.lock().get_rif_threshold(), 5);
     assert_eq!(pool.lock().pool.len(), 1);
   }
@@ -326,7 +328,7 @@ mod tests {
 
     assert!(
       wait_for_condition(
-        || recorder.lock().failed.get(0).cloned().unwrap_or(0) > 0,
+        || recorder.lock().failed.first().cloned().unwrap_or(0) > 0,
         100
       )
       .await
@@ -352,7 +354,7 @@ mod tests {
     );
     assert!(
       wait_for_condition(
-        || recorder.lock().timeout.get(0).cloned().unwrap_or(0) > 0,
+        || recorder.lock().timeout.first().cloned().unwrap_or(0) > 0,
         100
       )
       .await
@@ -372,7 +374,7 @@ mod tests {
     );
     assert!(
       wait_for_condition(
-        || recorder.lock().failed.get(0).cloned().unwrap_or(0) > 0,
+        || recorder.lock().failed.first().cloned().unwrap_or(0) > 0,
         100
       )
       .await
