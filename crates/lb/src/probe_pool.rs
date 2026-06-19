@@ -855,4 +855,25 @@ mod tests {
       vec![0]
     );
   }
+
+  #[test]
+  fn test_refresh_b_reuse_normal_path() {
+    let mut p = pool(10, 1.0, 0.0);
+    p.refresh_b_reuse(100, 2.0); // denominator = 0.9 * 2.0 - 0.5 = 1.3 > 0.01
+    assert!(p.b_reuse < f32::MAX);
+    assert!(p.b_reuse >= 1.0);
+  }
+
+  #[test]
+  fn test_push_lower_bound_received_at() {
+    let mut rec = MockPoolRecorder::new();
+    let mut p = pool(4, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(ProbeEntry::new(0, 10, 20, t), &mut rec);
+    p.push(
+      ProbeEntry::new(1, 20, 30, t - Duration::from_secs(10)),
+      &mut rec,
+    );
+    assert_eq!(p.lower_bound_received_at, t - Duration::from_secs(10));
+  }
 }
