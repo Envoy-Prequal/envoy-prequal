@@ -1,9 +1,30 @@
 use statrs::distribution::{ContinuousCDF, Normal};
 
-fn icdf_standard_normal(p: f64) -> f64 {
-  Normal::new(0.0, 1.0).unwrap().inverse_cdf(p)
+/// Computes the icdf_q value for the standard normal distribution. This is the value v for which
+/// the area under the curve from -inf to v is equal to the specified quantile.
+///
+/// Preconditions:
+/// - `0.0 <= quantile <= 1.0`
+///
+/// This method never panics
+fn icdf_standard_normal(quantile: f64) -> f64 {
+  debug_assert!((0.0 ..= 1.0).contains(&quantile));
+  Normal::new(0.0, 1.0).unwrap().inverse_cdf(quantile)
 }
 
+/// Assumptions:
+/// - The sum of squares of all samples will fit in a u64.
+///
+/// Invariants:
+/// - `samples.len()` is greater than 0
+/// - `size` is less than or equal to `samples.len()`
+/// - `idx` is less than `samples.len()`
+/// - Element before `idx`, respecting modular arithmetic, contains a sample, or there are no
+///   samples.
+/// - Samples are ordered from oldest to newest based on when `push()` was called, with `idx`
+///   pointing at the oldest sample.
+/// - `rif_acc` is the sum of all samples currently in the window
+/// - `rif_sq_acc` is the sum of squares of all samples currently in the window
 pub struct RifDistribution {
   samples: Vec<u32>,
   size: usize,
@@ -14,9 +35,19 @@ pub struct RifDistribution {
 }
 
 impl RifDistribution {
+  /// Creates a new `RifDistribution` with the specified window size and quantile for the RIF
+  /// threshold.
+  ///
+  /// Preconditions:
+  /// - `window_size` is greater than 0
+  /// - `0.0 <= q_rif <= 1.0`
+  ///
+  /// This method never panics
   pub fn new(window_size: usize, q_rif: f32) -> Self {
+    debug_assert!(window_size > 0);
+    debug_assert!((0.0 ..= 1.0).contains(&q_rif));
     Self {
-      samples: vec![0; window_size.max(1)],
+      samples: vec![0; window_size],
       size: 0,
       idx: 0,
       rif_acc: 0,
@@ -26,8 +57,12 @@ impl RifDistribution {
   }
 
   #[allow(dead_code)]
+  /// Preconditions:
+  /// - `window_size` is greater than 0
+  ///
+  /// This method never panics
   pub fn set_window_size(&mut self, window_size: usize) {
-    let window_size = window_size.max(1);
+    debug_assert!(window_size > 0);
     if window_size == self.samples.len() {
       return;
     }
@@ -54,10 +89,18 @@ impl RifDistribution {
   }
 
   #[allow(dead_code)]
+  /// Sets the new quantile for the RIF threshold.
+  ///
+  /// Preconditions:
+  /// - `0.0 <= q_rif <= 1.0`
+  ///
+  /// This methods never panics
   pub fn set_q_rif(&mut self, q_rif: f32) {
+    debug_assert!((0.0 ..= 1.0).contains(&q_rif));
     self.icdf_p = icdf_standard_normal(q_rif as f64);
   }
 
+  /// This method never panics
   pub fn push(&mut self, rif: u32) {
     if self.size < self.samples.len() {
       self.size += 1;
@@ -71,6 +114,7 @@ impl RifDistribution {
     self.idx = (self.idx + 1) % self.samples.len();
   }
 
+  /// This method never panics
   pub fn get_rif_threshold(&self) -> u32 {
     let n = self.size.max(1) as f64;
     let mean = self.rif_acc as f64 / n;
@@ -80,5 +124,121 @@ impl RifDistribution {
     } else {
       (mean + self.icdf_p * variance.sqrt()) as u32
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use crate::rif_distribution::RifDistribution;
+
+  // Hand-written full branch+region coverage
+  #[test]
+  fn basic_mean_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(25);
+    distribution.push(50);
+    distribution.push(75);
+    assert_eq!(distribution.get_rif_threshold(), 50);
+  }
+
+  #[test]
+  fn set_window_size_to_size_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(25);
+    distribution.push(50);
+    distribution.push(75);
+    distribution.set_window_size(3);
+    assert_eq!(distribution.get_rif_threshold(), 50);
+  }
+
+  #[test]
+  fn set_window_size_shrink_window_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(25);
+    distribution.push(50);
+    distribution.push(75);
+    distribution.set_window_size(1);
+    assert_eq!(distribution.get_rif_threshold(), 75);
+  }
+
+  #[test]
+  fn set_window_size_grow_window_size_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(25);
+    distribution.push(50);
+    distribution.push(75);
+    distribution.set_window_size(400);
+    assert_eq!(distribution.get_rif_threshold(), 50);
+  }
+
+  #[test]
+  fn no_variance_is_mean_test() {
+    let mut distribution = RifDistribution::new(3, 0.5);
+    distribution.push(999);
+    assert_eq!(distribution.get_rif_threshold(), 999);
+  }
+
+  #[test]
+  fn q_rif_is_zero_test() {
+    let mut distribution = RifDistribution::new(3, 0.0);
+    distribution.push(999);
+    distribution.push(1000);
+    assert_eq!(distribution.get_rif_threshold(), 0);
+  }
+
+  #[test]
+  fn q_rif_is_one_test() {
+    // q_rif = 1 means the threshold is infinity, so all probes are cold
+    let mut distribution = RifDistribution::new(3, 1.0);
+    distribution.push(1);
+    distribution.push(500);
+    distribution.push(1000);
+    assert_eq!(distribution.get_rif_threshold(), u32::MAX);
+  }
+
+  #[test]
+  fn set_q_rif_test() {
+    let mut distribution = RifDistribution::new(3, 0.0);
+    distribution.push(999);
+    distribution.push(1000);
+    assert_eq!(distribution.get_rif_threshold(), 0);
+    distribution.set_q_rif(0.5);
+    assert_eq!(distribution.get_rif_threshold(), 999);
+  }
+
+  #[test]
+  fn full_window_test() {
+    let mut distribution = RifDistribution::new(2, 0.5);
+    distribution.push(999);
+    distribution.push(1000);
+    distribution.push(1);
+    distribution.push(1);
+    assert_eq!(distribution.get_rif_threshold(), 1);
+  }
+
+  // AI-assisted coverage
+  #[test]
+  fn partial_fill_uses_size_not_capacity_test() {
+    // create a larger window but only push a few values
+    let mut distribution = RifDistribution::new(4, 0.5);
+    distribution.push(10);
+    distribution.push(20);
+    // mean should be computed over two samples (10 and 20) -> 15
+    assert_eq!(distribution.get_rif_threshold(), 15);
+  }
+
+  #[test]
+  fn grow_window_then_push_keeps_new_values_test() {
+    // push into a small window, grow it, then push more values into the new slots
+    let mut d = RifDistribution::new(3, 0.5);
+    d.push(10);
+    d.push(20);
+    d.push(30);
+    // grow to 5 -> internal buffer will have two zero slots appended
+    d.set_window_size(5);
+    d.push(40);
+    d.push(50);
+    // final samples in use should be 10,20,30,40,50 -> mean = 30
+    assert_eq!(d.get_rif_threshold(), 30);
   }
 }

@@ -138,22 +138,23 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
 
     let t0 = Instant::now();
     let payload = state::probe_response();
-    let body =
-      serde_json::to_vec(&payload).unwrap_or_else(|_| b"{\"rif\":0,\"latency_us\":0}".to_vec());
+    let [(rif_name, rif_val), (lat_name, lat_val)] = payload.to_header_pairs();
 
     envoy_filter.send_response(
       200,
       &[
-        ("content-type", b"application/json"),
         ("cache-control", b"no-store"),
+        (rif_name, rif_val.as_bytes()),
+        (lat_name, lat_val.as_bytes()),
       ],
-      Some(&body),
+      None,
       None,
     );
 
     let handle_us = t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
     let _ = envoy_filter.record_histogram_value(self.probe_handle_us, handle_us);
     let _ = envoy_filter.increment_counter(self.probes, 1);
+    let _ = envoy_filter.set_gauge(self.rif, state::current_rif() as u64);
 
     abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::StopIteration
   }
@@ -181,8 +182,9 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
 mod tests {
   use super::*;
   use envoy_proxy_dynamic_modules_rust_sdk::{EnvoyBuffer, MockEnvoyHttpFilter};
+  use parking_lot::Mutex;
   use prequal_common::ProbePayload;
-  use std::sync::{Mutex, MutexGuard, OnceLock};
+  use std::sync::OnceLock;
   // Tests that touch global `state` are serialized via `lock_tests()`.
 
   fn make_filter() -> ResponderFilter {
@@ -201,8 +203,8 @@ mod tests {
   pub(crate) static TEST_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
 
   #[cfg(test)]
-  pub(crate) fn lock_tests() -> MutexGuard<'static, ()> {
-    TEST_MUTEX.get_or_init(|| Mutex::new(())).lock().unwrap()
+  pub(crate) fn lock_tests() -> parking_lot::MutexGuard<'static, ()> {
+    TEST_MUTEX.get_or_init(|| Mutex::new(())).lock()
   }
 
   #[test]
@@ -226,13 +228,18 @@ mod tests {
       .times(1)
       .returning(|status, headers, body, _| {
         assert_eq!(status, 200);
-        assert!(
+        assert!(body.is_none());
+        let get_from_header = |header_key| {
           headers
             .iter()
-            .any(|(k, v)| *k == "content-type" && v == b"application/json")
+            .find(|(k, _)| *k == header_key)
+            .map(|(_, v)| std::str::from_utf8(v).unwrap())
+        };
+        let payload = ProbePayload::from_header_values(
+          get_from_header(prequal_common::HEADER_RIF),
+          get_from_header(prequal_common::HEADER_LATENCY_US),
         );
-        let body = body.expect("probe body");
-        let _payload: ProbePayload = serde_json::from_slice(body).expect("valid probe payload");
+        assert!(payload.is_some(), "valid probe payload headers");
       });
     envoy
       .expect_record_histogram_value()
@@ -242,6 +249,7 @@ mod tests {
       .expect_increment_counter()
       .times(1)
       .returning(|_, _| Ok(()));
+    envoy.expect_set_gauge().times(1).returning(|_, _| Ok(()));
 
     let status = filter.on_request_headers(&mut envoy, false);
     assert_eq!(
@@ -368,6 +376,7 @@ mod tests {
       .expect_increment_counter()
       .times(1)
       .returning(|_, _| Ok(()));
+    envoy.expect_set_gauge().times(1).returning(|_, _| Ok(()));
 
     let status = filter.on_request_headers(&mut envoy, false);
     assert_eq!(
