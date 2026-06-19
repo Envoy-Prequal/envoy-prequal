@@ -213,15 +213,76 @@ mod tests {
   use crate::probe_pool::ProbePool;
   use std::collections::HashSet;
 
+  // Helper to create standard test dependencies
+  fn setup_prober_deps() -> (
+    Arc<Mutex<PoolState>>,
+    Arc<Mutex<RifDistribution>>,
+    Arc<Mutex<ProbeRecorder>>,
+  ) {
+    (
+      Arc::new(Mutex::new(PoolState {
+        pool: ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
+        metrics: Recorder::new(),
+      })),
+      Arc::new(Mutex::new(RifDistribution::new(10, 0.5))),
+      Arc::new(Mutex::new(ProbeRecorder::default())),
+    )
+  }
+
+  fn setup_prober(
+    rate: f64,
+  ) -> (
+    Prober,
+    Arc<Mutex<PoolState>>,
+    Arc<Mutex<RifDistribution>>,
+    Arc<Mutex<ProbeRecorder>>,
+  ) {
+    let (pool, rif, rec) = setup_prober_deps();
+    let prober = Prober::new(rate, pool.clone(), rif.clone(), rec.clone());
+    (prober, pool, rif, rec)
+  }
+
+  // Helper to poll a condition with timeout
+  async fn wait_for_condition<F>(mut condition: F, timeout_iterations: usize) -> bool
+  where
+    F: FnMut() -> bool,
+  {
+    for _ in 0 .. timeout_iterations {
+      if condition() {
+        return true;
+      }
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+  }
+
+  async fn respond_with(mut socket: tokio::net::TcpStream, response: &str) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf = [0; 1024];
+    let _ = socket.read(&mut buf).await;
+    let _ = socket.write_all(response.as_bytes()).await;
+  }
+
+  async fn start_mock_server(response: String) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+      if let Ok((socket, _)) = listener.accept().await {
+        respond_with(socket, &response).await;
+      }
+    });
+    addr
+  }
+
   #[test]
   fn test_prober_state_initialization() {
-    let probe_pool = Arc::new(Mutex::new(PoolState {
-      pool: ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
-      metrics: Recorder::new(),
-    }));
-    let rif_distribution = Arc::new(Mutex::new(RifDistribution::new(10, 0.5)));
-    let recorder = Arc::new(Mutex::new(ProbeRecorder::default()));
-    let prober = Prober::new(1.0, probe_pool.clone(), rif_distribution.clone(), recorder);
+    let (probe_pool, rif_distribution, _recorder) = setup_prober_deps();
+    let prober = Prober::new(
+      1.0,
+      probe_pool.clone(),
+      rif_distribution.clone(),
+      Arc::new(Mutex::new(ProbeRecorder::default())),
+    );
     assert_eq!(prober.probe_rate_remainder, 0.0);
     assert_eq!(prober.probe_rate, 1.0);
     assert!(Arc::ptr_eq(&probe_pool, &prober.probe_pool));
@@ -230,213 +291,118 @@ mod tests {
 
   #[tokio::test]
   async fn test_send_probes_full_loop_success() {
-    use tokio::net::TcpListener;
-    use tokio::io::{AsyncWriteExt, AsyncReadExt};
+    let response = format!(
+      "HTTP/1.1 200 OK\r\n{}: 5\r\n{}: 100\r\nContent-Length: 0\r\n\r\n",
+      prequal_common::HEADER_RIF,
+      prequal_common::HEADER_LATENCY_US
+    );
+    let addr = start_mock_server(response).await;
+    let (mut prober, pool, rif, recorder) = setup_prober(1.0);
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    prober.send_probes(
+      &MockEnvoyLoadBalancer {
+        hosts: vec![Some(addr.to_string())],
+      },
+      1,
+    );
 
-    let probe_pool = Arc::new(Mutex::new(PoolState {
-      pool: ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
-      metrics: Recorder::new(),
-    }));
-    let rif_distribution = Arc::new(Mutex::new(RifDistribution::new(10, 0.5)));
-    let recorder = Arc::new(Mutex::new(ProbeRecorder::default()));
-
-    let mut prober = Prober::new(1.0, probe_pool.clone(), rif_distribution.clone(), recorder.clone());
-    let lb = MockEnvoyLoadBalancer {
-      hosts: vec![Some(addr.to_string())],
-    };
-
-    // Spawn a simple mock server
-    tokio::spawn(async move {
-      if let Ok((mut socket, _)) = listener.accept().await {
-        let mut buf = [0; 1024];
-        let _ = socket.read(&mut buf).await;
-        let response = format!(
-          "HTTP/1.1 200 OK\r\n{}: 5\r\n{}: 100\r\nContent-Length: 0\r\n\r\n",
-          prequal_common::HEADER_RIF,
-          prequal_common::HEADER_LATENCY_US
-        );
-        let _ = socket.write_all(response.as_bytes()).await;
-      }
-    });
-
-    prober.send_probes(&lb, 1);
-
-    // Poll for the result in the background
-    let mut success = false;
-    for _ in 0..100 {
-      tokio::time::sleep(Duration::from_millis(10)).await;
-      if recorder.lock().ok.get(0).cloned().unwrap_or(0) > 0 {
-        success = true;
-        break;
-      }
-    }
-
-    assert!(success, "Probe should have succeeded and been recorded");
-    assert_eq!(rif_distribution.lock().get_rif_threshold(), 5);
-    assert_eq!(probe_pool.lock().pool.len(), 1);
+    assert!(wait_for_condition(|| recorder.lock().ok.get(0).cloned().unwrap_or(0) > 0, 100).await);
+    assert_eq!(rif.lock().get_rif_threshold(), 5);
+    assert_eq!(pool.lock().pool.len(), 1);
   }
 
   #[tokio::test]
   async fn test_send_probes_http_error() {
-    use tokio::net::TcpListener;
-    use tokio::io::{AsyncWriteExt, AsyncReadExt};
+    let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n".to_string();
+    let addr = start_mock_server(response).await;
+    let (mut prober, _, _, recorder) = setup_prober(1.0);
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    prober.send_probes(
+      &MockEnvoyLoadBalancer {
+        hosts: vec![Some(addr.to_string())],
+      },
+      1,
+    );
 
-    let probe_pool = Arc::new(Mutex::new(PoolState {
-      pool: ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
-      metrics: Recorder::new(),
-    }));
-    let rif_distribution = Arc::new(Mutex::new(RifDistribution::new(10, 0.5)));
-    let recorder = Arc::new(Mutex::new(ProbeRecorder::default()));
-
-    let mut prober = Prober::new(1.0, probe_pool, rif_distribution, recorder.clone());
-    let lb = MockEnvoyLoadBalancer {
-      hosts: vec![Some(addr.to_string())],
-    };
-
-    tokio::spawn(async move {
-      if let Ok((mut socket, _)) = listener.accept().await {
-        let mut buf = [0; 1024];
-        let _ = socket.read(&mut buf).await;
-        let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
-        let _ = socket.write_all(response.as_bytes()).await;
-      }
-    });
-
-    prober.send_probes(&lb, 1);
-
-    let mut failed = false;
-    for _ in 0..100 {
-      tokio::time::sleep(Duration::from_millis(10)).await;
-      if recorder.lock().failed.get(0).cloned().unwrap_or(0) > 0 {
-        failed = true;
-        break;
-      }
-    }
-    assert!(failed, "Probe should have failed and been recorded");
+    assert!(
+      wait_for_condition(
+        || recorder.lock().failed.get(0).cloned().unwrap_or(0) > 0,
+        100
+      )
+      .await
+    );
   }
 
   #[tokio::test]
   async fn test_send_probes_timeout() {
-    use tokio::net::TcpListener;
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-
-    let probe_pool = Arc::new(Mutex::new(PoolState {
-      pool: ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
-      metrics: Recorder::new(),
-    }));
-    let rif_distribution = Arc::new(Mutex::new(RifDistribution::new(10, 0.5)));
-    let recorder = Arc::new(Mutex::new(ProbeRecorder::default()));
-
-    let mut prober = Prober::new(1.0, probe_pool, rif_distribution, recorder.clone());
-    let lb = MockEnvoyLoadBalancer {
-      hosts: vec![Some(addr.to_string())],
-    };
-
     tokio::spawn(async move {
-      if let Ok((mut _socket, _)) = listener.accept().await {
-        // Just hold the connection until it times out (3ms in HTTP_CLIENT)
+      if let Ok((_socket, _)) = listener.accept().await {
         tokio::time::sleep(Duration::from_millis(10)).await;
       }
     });
 
-    prober.send_probes(&lb, 1);
-
-    let mut timed_out = false;
-    for _ in 0..100 {
-      tokio::time::sleep(Duration::from_millis(10)).await;
-      if recorder.lock().timeout.get(0).cloned().unwrap_or(0) > 0 {
-        timed_out = true;
-        break;
-      }
-    }
-    assert!(timed_out, "Probe should have timed out and been recorded");
+    let (mut prober, _, _, recorder) = setup_prober(1.0);
+    prober.send_probes(
+      &MockEnvoyLoadBalancer {
+        hosts: vec![Some(addr.to_string())],
+      },
+      1,
+    );
+    assert!(
+      wait_for_condition(
+        || recorder.lock().timeout.get(0).cloned().unwrap_or(0) > 0,
+        100
+      )
+      .await
+    );
   }
 
   #[tokio::test]
   async fn test_send_probes_bad_payload() {
-    use tokio::net::TcpListener;
-    use tokio::io::{AsyncWriteExt, AsyncReadExt};
+    let addr = start_mock_server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string()).await;
+    let (mut prober, _, _, recorder) = setup_prober(1.0);
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-
-    let probe_pool = Arc::new(Mutex::new(PoolState {
-      pool: ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
-      metrics: Recorder::new(),
-    }));
-    let rif_distribution = Arc::new(Mutex::new(RifDistribution::new(10, 0.5)));
-    let recorder = Arc::new(Mutex::new(ProbeRecorder::default()));
-
-    let mut prober = Prober::new(1.0, probe_pool, rif_distribution, recorder.clone());
-    let lb = MockEnvoyLoadBalancer {
-      hosts: vec![Some(addr.to_string())],
-    };
-
-    tokio::spawn(async move {
-      if let Ok((mut socket, _)) = listener.accept().await {
-        let mut buf = [0; 1024];
-        let _ = socket.read(&mut buf).await;
-        // Missing x-prequal headers
-        let response = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
-        let _ = socket.write_all(response.as_bytes()).await;
-      }
-    });
-
-    prober.send_probes(&lb, 1);
-
-    let mut failed = false;
-    for _ in 0..100 {
-      tokio::time::sleep(Duration::from_millis(10)).await;
-      if recorder.lock().failed.get(0).cloned().unwrap_or(0) > 0 {
-        failed = true;
-        break;
-      }
-    }
-    assert!(failed, "Probe with bad payload should have been recorded as failed");
+    prober.send_probes(
+      &MockEnvoyLoadBalancer {
+        hosts: vec![Some(addr.to_string())],
+      },
+      1,
+    );
+    assert!(
+      wait_for_condition(
+        || recorder.lock().failed.get(0).cloned().unwrap_or(0) > 0,
+        100
+      )
+      .await
+    );
   }
 
   #[test]
   fn test_pick_replicas_to_probe_within_bounds() {
-    let healthy_count = 10;
-    let amount = 3;
+    let (healthy_count, amount) = (10, 3);
     let replicas = Prober::pick_replicas_to_probe(amount, healthy_count);
 
     assert_eq!(replicas.len(), amount);
-
-    let unique: HashSet<_> = replicas.iter().cloned().collect();
-    assert_eq!(unique.len(), amount, "Should pick distinct unique indices");
-
+    assert_eq!(
+      replicas.iter().cloned().collect::<HashSet<_>>().len(),
+      amount
+    );
     for &idx in &replicas {
-      assert!(
-        idx < healthy_count,
-        "Index should be within 0..healthy_host_count"
-      );
+      assert!(idx < healthy_count);
     }
   }
 
   #[test]
   fn test_pick_replicas_to_probe_exceeds_bounds() {
-    // If we ask for more probes than the healthy host count,
-    // it should cleanly cap at the healthy host count.
-    let healthy_count = 5;
-    let amount = 10;
+    let (healthy_count, amount) = (5, 10);
     let replicas = Prober::pick_replicas_to_probe(amount, healthy_count);
 
     assert_eq!(replicas.len(), healthy_count);
-
-    let unique: HashSet<_> = replicas.iter().cloned().collect();
     assert_eq!(
-      unique.len(),
-      healthy_count,
-      "Should pick distinct unique indices"
+      replicas.iter().cloned().collect::<HashSet<_>>().len(),
+      healthy_count
     );
   }
 
@@ -454,50 +420,28 @@ mod tests {
 
   #[test]
   fn test_send_probes_skips_none_addresses() {
-    let probe_pool = Arc::new(Mutex::new(PoolState {
-      pool: ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
-      metrics: Recorder::new(),
-    }));
-    let rif_distribution = Arc::new(Mutex::new(RifDistribution::new(10, 0.5)));
-    let recorder = Arc::new(Mutex::new(ProbeRecorder::default()));
-
-    let mut prober = Prober::new(10.0, probe_pool, rif_distribution, recorder.clone());
-
+    let (mut prober, _, _, recorder) = setup_prober(10.0);
     let lb = MockEnvoyLoadBalancer {
-      hosts: vec![None; 10], // All addresses are None
+      hosts: vec![None; 10],
     };
 
-    // Asking for 10 probes, but all addresses are None, so no probes should be sent.
     prober.send_probes(&lb, 10);
-
-    // Give it a tiny bit of time for the spawn (even though it should do nothing)
     std::thread::sleep(Duration::from_millis(10));
 
     let sent_count = recorder.lock().sent.iter().sum::<u64>();
-    assert_eq!(sent_count, 0, "No probes should be sent if all host addresses are None");
+    assert_eq!(sent_count, 0);
   }
 
   #[test]
   fn test_next_probe_count_remainder_accumulation() {
-    let probe_pool = Arc::new(Mutex::new(PoolState {
-      pool: ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
-      metrics: Recorder::new(),
-    }));
-    let rif_distribution = Arc::new(Mutex::new(RifDistribution::new(10, 0.5)));
-    let recorder = Arc::new(Mutex::new(ProbeRecorder::default()));
-
-    // Rate of 1.5 should give 1, 2, 1, 2...
-    let mut prober = Prober::new(1.5, probe_pool, rif_distribution, recorder);
+    let (mut prober, ..) = setup_prober(1.5);
 
     assert_eq!(prober.next_probe_count(), 1);
     assert_eq!(prober.probe_rate_remainder, 0.5);
-
     assert_eq!(prober.next_probe_count(), 2);
     assert_eq!(prober.probe_rate_remainder, 0.0);
-
     assert_eq!(prober.next_probe_count(), 1);
     assert_eq!(prober.probe_rate_remainder, 0.5);
-
     assert_eq!(prober.next_probe_count(), 2);
     assert_eq!(prober.probe_rate_remainder, 0.0);
   }
@@ -546,8 +490,11 @@ mod tests {
     fn get_host_health_by_address(
       &self,
       _address: &str,
-    ) -> Option<envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health> {
-      Some(envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health::Healthy)
+    ) -> Option<envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health>
+    {
+      Some(
+        envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health::Healthy,
+      )
     }
 
     fn get_host_address(&self, _priority: u32, index: usize) -> Option<String> {
@@ -669,39 +616,27 @@ mod tests {
 
   #[test]
   fn test_send_probes_dispatches_correct_amount() {
-    let probe_pool = Arc::new(Mutex::new(PoolState {
-      pool: ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
-      metrics: Recorder::new(),
-    }));
-    let rif_distribution = Arc::new(Mutex::new(RifDistribution::new(10, 0.5)));
-    let recorder = Arc::new(Mutex::new(ProbeRecorder::default()));
-
-    let mut prober = Prober::new(2.0, probe_pool, rif_distribution, recorder.clone());
-
+    let (mut prober, _, _, recorder) = setup_prober(2.0);
     let lb = MockEnvoyLoadBalancer {
       hosts: vec![
         Some("1.1.1.1:80".to_string()),
-        None, // This one should be filtered out
+        None,
         Some("2.2.2.2:80".to_string()),
       ],
     };
 
-    // We ask for 2 probes. pick_replicas_to_probe might pick index 1 (which is None).
-    // To make it deterministic for the test, let's just check that it calls the LB and doesn't panic.
     prober.send_probes(&lb, 3);
-
-    // Since send_probes spawns a background task, we can't easily wait for it here without
-    // a mock server or signaling. But we verified it compiles and runs the dispatch logic.
     let sent_count = recorder.lock().sent.iter().sum::<u64>();
-    // Note: recorder might not have updated yet because it's async.
-    // This test mainly serves as an example of using MockEnvoyLoadBalancer.
     assert!(sent_count <= 2);
   }
 
   #[test]
   fn test_mock_envoy_load_balancer_coverage() {
     let lb = MockEnvoyLoadBalancer {
-      hosts: vec![Some("1.1.1.1:80".to_string()), Some("2.2.2.2:80".to_string())],
+      hosts: vec![
+        Some("1.1.1.1:80".to_string()),
+        Some("2.2.2.2:80".to_string()),
+      ],
     };
 
     // Host/address methods
@@ -721,7 +656,9 @@ mod tests {
     );
     assert_eq!(
       lb.get_host_health_by_address("1.1.1.1:80"),
-      Some(envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health::Healthy)
+      Some(
+        envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_host_health::Healthy
+      )
     );
 
     // Stats and data methods
@@ -738,8 +675,14 @@ mod tests {
     // Locality methods
     assert_eq!(lb.get_locality_count(0), 1);
     assert_eq!(lb.get_locality_host_count(0, 0), 2);
-    assert_eq!(lb.get_locality_host_address(0, 0, 0), Some("1.1.1.1:80".to_string()));
-    assert_eq!(lb.get_locality_host_address(0, 0, 1), Some("2.2.2.2:80".to_string()));
+    assert_eq!(
+      lb.get_locality_host_address(0, 0, 0),
+      Some("1.1.1.1:80".to_string())
+    );
+    assert_eq!(
+      lb.get_locality_host_address(0, 0, 1),
+      Some("2.2.2.2:80".to_string())
+    );
     assert_eq!(lb.get_locality_weight(0, 0), 1);
 
     // Member update methods
@@ -769,18 +712,22 @@ mod tests {
     // Test that None addresses are handled correctly
     assert_eq!(lb.get_healthy_host_address(0, 0), None);
     assert_eq!(lb.get_healthy_host_address(0, 1), None);
-    assert_eq!(lb.get_healthy_host_address(0, 2), Some("1.1.1.1:80".to_string()));
+    assert_eq!(
+      lb.get_healthy_host_address(0, 2),
+      Some("1.1.1.1:80".to_string())
+    );
 
     assert_eq!(lb.get_host_address(0, 0), None);
     assert_eq!(lb.get_locality_host_address(0, 0, 0), None);
-    assert_eq!(lb.get_locality_host_address(0, 0, 2), Some("1.1.1.1:80".to_string()));
+    assert_eq!(
+      lb.get_locality_host_address(0, 0, 2),
+      Some("1.1.1.1:80".to_string())
+    );
   }
 
   #[test]
   fn test_mock_envoy_load_balancer_empty_hosts() {
-    let lb = MockEnvoyLoadBalancer {
-      hosts: vec![],
-    };
+    let lb = MockEnvoyLoadBalancer { hosts: vec![] };
 
     assert_eq!(lb.get_hosts_count(0), 0);
     assert_eq!(lb.get_healthy_hosts_count(0), 0);
