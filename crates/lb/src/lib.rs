@@ -49,15 +49,6 @@ fn new_lb_config(
 
   Some(Box::new(PrequalLbConfig {
     envoy_lb_config: envoy_lb_config.clone(),
-    probe_pool: Arc::new(Mutex::new(PoolState {
-      pool: ProbePool::new(
-        lb_config.effective_pool_size(),
-        Duration::from_millis(lb_config.effective_max_age_ms()),
-        lb_config.effective_reuse_delta(),
-        lb_config.effective_r_remove(),
-      ),
-      metrics: Recorder::new(),
-    })),
     rif_distribution: Arc::new(Mutex::new(RifDistribution::new(
       lb_config.effective_window_size(),
       lb_config.effective_q_rif(),
@@ -75,7 +66,6 @@ declare_load_balancer_init_functions!(program_init, new_lb_config);
 struct PrequalLbConfig {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   lb_config: Arc<LbConfig>,
-  probe_pool: Arc<Mutex<PoolState>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   lb_stats: Option<Arc<LbStats>>,
   recorder: Arc<Mutex<ProbeRecorder>>,
@@ -86,20 +76,28 @@ struct PrequalLbConfig {
 impl LoadBalancerConfig for PrequalLbConfig {
   fn new_load_balancer(&self, envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
     let probe_rate = self.lb_config.effective_probe_rate();
-    self
-      .probe_pool
-      .lock()
+
+    let mut local_probe_pool = Arc::new(PoolState {
+      pool: ProbePool::new(
+        self.lb_config.effective_pool_size(),
+        Duration::from_millis(self.lb_config.effective_max_age_ms()),
+        self.lb_config.effective_reuse_delta(),
+        self.lb_config.effective_r_remove(),
+      ),
+      metrics: Recorder::new(),
+    });
+    Arc::get_mut(&mut local_probe_pool)
+      .unwrap()
       .pool
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), probe_rate);
-
     Box::new(PrequalLoadBalancer {
       envoy_lb_config: self.envoy_lb_config.clone(),
       lb_config: self.lb_config.clone(),
-      probe_pool: self.probe_pool.clone(),
+      probe_pool: local_probe_pool.clone(),
       rif_distribution: self.rif_distribution.clone(),
       prober: Prober::new(
         probe_rate,
-        self.probe_pool.clone(),
+        local_probe_pool.clone(),
         self.rif_distribution.clone(),
         self.recorder.clone(),
       ),
@@ -116,7 +114,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
 struct PrequalLoadBalancer {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   lb_config: Arc<LbConfig>,
-  probe_pool: Arc<Mutex<PoolState>>,
+  probe_pool: Arc<PoolState>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober: Prober,
   probe_rate: f64,
@@ -144,12 +142,12 @@ impl LoadBalancer for PrequalLoadBalancer {
       envoy_log_warn!("Attempting to recover from panic using unwinding. Cold start may ensue.");
 
       // Try to obtain every lock
-      let mut pool_guard = self.probe_pool.lock();
       let mut rec_guard = self.recorder.lock();
       let mut rif_guard = self.rif_distribution.lock();
 
       // Recreate everything from scratch
       *rec_guard = ProbeRecorder::default();
+      let pool_guard = Arc::get_mut(&mut self.probe_pool).unwrap();
       pool_guard.pool = ProbePool::new(
         self.lb_config.effective_pool_size(),
         Duration::from_millis(self.lb_config.effective_max_age_ms()),
@@ -160,6 +158,11 @@ impl LoadBalancer for PrequalLoadBalancer {
       pool_guard
         .pool
         .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
+      pool_guard.metrics.record_recovery_from_panic();
+
+      // Drop the mutable borrow before recreating prober
+      // pool_guard goes out of scope here
+
       *rif_guard = RifDistribution::new(
         self.lb_config.effective_window_size(),
         self.lb_config.effective_q_rif(),
@@ -170,9 +173,6 @@ impl LoadBalancer for PrequalLoadBalancer {
         self.rif_distribution.clone(),
         self.recorder.clone(),
       );
-
-      // Record this recovery in the metrics, this should be safe because we aren't committing.
-      pool_guard.metrics.record_recovery_from_panic();
 
       // Return none, this selection failed
       None
@@ -185,9 +185,7 @@ impl LoadBalancer for PrequalLoadBalancer {
     _num_hosts_added: usize,
     _num_hosts_removed: usize,
   ) {
-    self
-      .probe_pool
-      .lock()
+    Arc::make_mut(&mut self.probe_pool)
       .pool
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
   }
@@ -228,33 +226,58 @@ impl PrequalLoadBalancer {
 
     self.prober.send_probes(envoy_lb, healthy_host_count);
 
-    // Lock acquired only temporarily, it gets unlocked immediately after this statement
+    // Access rif distribution (thread-safe)
     let rif_threshold = self.rif_distribution.lock().get_rif_threshold();
-    let mut pool = self.probe_pool.lock();
-    let state = &mut *pool;
 
-    // Below 2 probes the pool is too empty for meaningful selection, fall back to uniform random.
-    let selected_index = if state.pool.len() >= 2 {
-      state
-        .pool
-        .select_replica(Instant::now(), rif_threshold, &mut state.metrics)
-        .unwrap_or_else(|| self.backup_selection(healthy_host_count, &mut state.metrics))
-    } else {
-      self.backup_selection(healthy_host_count, &mut state.metrics)
+    // Extract metrics temporarily to avoid borrowing conflicts
+    let mut metrics = {
+      let state = Arc::make_mut(&mut self.probe_pool);
+      let pool_len = state.pool.len();
+
+      if pool_len >= 2 {
+        // Try pool selection first
+        if let Some(idx) =
+          state
+            .pool
+            .select_replica(Instant::now(), rif_threshold, &mut state.metrics)
+        {
+          // Record latency and return
+          state
+            .metrics
+            .record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
+          return Some(HostSelection::at_default_priority(idx));
+        }
+      }
+
+      // Extract metrics for backup selection
+      std::mem::take(&mut state.metrics)
     };
+
+    // Perform backup selection (this can borrow self immutably)
+    let selected_index = self.backup_selection(healthy_host_count, &mut metrics);
+
+    // Put metrics back and record latency
+    {
+      let state = Arc::make_mut(&mut self.probe_pool);
+      state.metrics = metrics;
+      state
+        .metrics
+        .record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
+    }
 
     // Commit done before, so that this call is included in the measured time
     if self.should_commit(t0)
-      && let Some(stats) = &self.lb_stats
+      && let Some(lb_stats) = self.lb_stats.as_ref()
     {
       let mut probe = self.recorder.lock();
-      state
-        .metrics
-        .commit_recorded(envoy_lb, self.envoy_lb_config.as_ref(), stats, &mut probe);
+      let state = Arc::make_mut(&mut self.probe_pool);
+      state.metrics.commit_recorded(
+        envoy_lb,
+        self.envoy_lb_config.as_ref(),
+        lb_stats,
+        &mut probe,
+      );
     }
-    state
-      .metrics
-      .record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
 
     Some(HostSelection::at_default_priority(selected_index))
   }

@@ -187,7 +187,7 @@ fn hist(envoy_lb_config: &dyn EnvoyLbConfig, hist: EnvoyHistogramId, samples: &m
   });
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Recorder {
   recovered_panics: u64,
 

@@ -59,6 +59,7 @@ enum EvictionRule {
 ///   pool
 ///
 /// Destructor never panics
+#[derive(Clone)]
 pub struct ProbePool {
   entries: Vec<ProbeEntry>,
   max_size: usize,
@@ -75,6 +76,7 @@ pub struct ProbePool {
 /// The probe pool together with its metrics, behind one mutex: pool-side
 /// metrics are recorded while the pool lock is already held, so they need no
 /// lock of their own.
+#[derive(Clone)]
 pub struct PoolState {
   pub pool: ProbePool,
   pub metrics: Recorder,
