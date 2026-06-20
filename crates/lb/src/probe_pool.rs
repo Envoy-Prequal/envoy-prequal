@@ -80,6 +80,60 @@ pub struct ProbePool {
 pub struct PoolState {
   pub pool: ProbePool,
   pub metrics: Recorder,
+  last_sync_time: Instant,
+}
+
+impl PoolState {
+  /// Create a new PoolState with current timestamp
+  pub fn new(pool: ProbePool, metrics: Recorder) -> Self {
+    Self {
+      pool,
+      metrics,
+      last_sync_time: Instant::now(),
+    }
+  }
+
+  /// Synchronize this pool with another pool's recent entries
+  /// Returns true if any entries were synchronized
+  pub fn sync_with(&mut self, other: &PoolState, sync_window: Duration) -> bool {
+    let sync_cutoff = Instant::now() - sync_window;
+    let mut synced_any = false;
+
+    for entry in &other.pool.entries {
+      // Only sync entries that are newer than our last sync and within the window
+      if entry.received_at > self.last_sync_time && entry.received_at >= sync_cutoff {
+        // Check if we already have an entry for this replica
+        if !self
+          .pool
+          .entries
+          .iter()
+          .any(|e| e.replica_idx == entry.replica_idx)
+        {
+          // Push a copy of the entry to our pool
+          self.pool.push(entry.clone(), &mut self.metrics);
+          synced_any = true;
+        }
+      }
+    }
+
+    if synced_any {
+      self.last_sync_time = Instant::now();
+    }
+
+    synced_any
+  }
+
+  /// Get entries that would be useful for synchronization with other pools
+  pub fn get_sync_candidates(&self, sync_window: Duration) -> Vec<ProbeEntry> {
+    let sync_cutoff = Instant::now() - sync_window;
+    self
+      .pool
+      .entries
+      .iter()
+      .filter(|entry| entry.received_at >= sync_cutoff)
+      .cloned()
+      .collect()
+  }
 }
 
 impl ProbePool {

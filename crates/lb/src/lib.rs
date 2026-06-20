@@ -7,7 +7,7 @@ mod prober;
 mod rif_distribution;
 
 use crate::config::PrequalLbConfig as LbConfig;
-use crate::metrics::{LbStats, ProbeRecorder, Recorder};
+use crate::metrics::{GlobalMetrics, LbStats, ProbeRecorder, Recorder};
 use crate::probe_pool::{PoolState, ProbePool};
 use crate::prober::Prober;
 use crate::rif_distribution::RifDistribution;
@@ -77,15 +77,15 @@ impl LoadBalancerConfig for PrequalLbConfig {
   fn new_load_balancer(&self, envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
     let probe_rate = self.lb_config.effective_probe_rate();
 
-    let mut local_probe_pool = Arc::new(PoolState {
-      pool: ProbePool::new(
+    let mut local_probe_pool = Arc::new(PoolState::new(
+      ProbePool::new(
         self.lb_config.effective_pool_size(),
         Duration::from_millis(self.lb_config.effective_max_age_ms()),
         self.lb_config.effective_reuse_delta(),
         self.lb_config.effective_r_remove(),
       ),
-      metrics: Recorder::new(),
-    });
+      Recorder::new(),
+    ));
     Arc::get_mut(&mut local_probe_pool)
       .unwrap()
       .pool
@@ -148,13 +148,15 @@ impl LoadBalancer for PrequalLoadBalancer {
       // Recreate everything from scratch
       *rec_guard = ProbeRecorder::default();
       let pool_guard = Arc::get_mut(&mut self.probe_pool).unwrap();
-      pool_guard.pool = ProbePool::new(
-        self.lb_config.effective_pool_size(),
-        Duration::from_millis(self.lb_config.effective_max_age_ms()),
-        self.lb_config.effective_reuse_delta(),
-        self.lb_config.effective_r_remove(),
+      *pool_guard = PoolState::new(
+        ProbePool::new(
+          self.lb_config.effective_pool_size(),
+          Duration::from_millis(self.lb_config.effective_max_age_ms()),
+          self.lb_config.effective_reuse_delta(),
+          self.lb_config.effective_r_remove(),
+        ),
+        Recorder::new(),
       );
-      pool_guard.metrics = Recorder::new();
       pool_guard
         .pool
         .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
@@ -280,5 +282,36 @@ impl PrequalLoadBalancer {
     }
 
     Some(HostSelection::at_default_priority(selected_index))
+  }
+
+  /// Synchronize this thread's probe pool with other threads' pools
+  /// Returns true if any synchronization occurred
+  #[allow(dead_code)]
+  fn sync_probe_pools(&mut self, other_pools: &[Arc<PoolState>], sync_window: Duration) -> bool {
+    let mut synced_any = false;
+    let our_pool = Arc::make_mut(&mut self.probe_pool);
+
+    for other_pool in other_pools {
+      if our_pool.sync_with(other_pool, sync_window) {
+        synced_any = true;
+      }
+    }
+
+    synced_any
+  }
+
+  /// Get this thread's probe pool for synchronization with other threads
+  #[allow(dead_code)]
+  fn get_probe_pool(&self) -> Arc<PoolState> {
+    self.probe_pool.clone()
+  }
+
+  /// Aggregate metrics from multiple thread-local pools
+  #[allow(dead_code)]
+  fn aggregate_global_metrics(
+    all_pools: &[Arc<PoolState>],
+    max_replica_count: usize,
+  ) -> GlobalMetrics {
+    GlobalMetrics::aggregate_from_pools(all_pools, max_replica_count)
   }
 }

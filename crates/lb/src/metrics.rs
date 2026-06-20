@@ -952,3 +952,76 @@ mod tests {
     assert_eq!(probe_recorder.rtt_us, vec![120]);
   }
 }
+
+use crate::probe_pool::PoolState;
+
+/// Global aggregated metrics across all thread-local pools
+#[derive(Default, Debug, Clone)]
+pub struct GlobalMetrics {
+  pub selected: Vec<u64>,
+  pub hcl: u64,
+  pub hcl_hot: u64,
+  pub hcl_cold: u64,
+  pub random_fallback: u64,
+  pub recovered_panics: u64,
+
+  // Eviction metrics
+  pub evictions_oldest: u64,
+  pub evictions_worst: u64,
+  pub evictions_worst_hot: u64,
+  pub evictions_worst_cold: u64,
+  pub evictions_expired: u64,
+  pub evictions_used: u64,
+  pub evictions_replica_removal: u64,
+
+  // Pool stats
+  pub pool_size: u64,
+  pub pool_size_hot: u64,
+  pub pool_size_cold: u64,
+  pub rif_threshold: u64,
+}
+
+impl GlobalMetrics {
+  /// Aggregate metrics from multiple thread-local pools
+  pub fn aggregate_from_pools(pools: &[Arc<PoolState>], max_replica_count: usize) -> Self {
+    let mut global = Self {
+      selected: vec![0; max_replica_count],
+      ..Default::default()
+    };
+
+    for pool in pools {
+      let state = pool;
+
+      // Aggregate selection metrics
+      for (i, &count) in state.metrics.selected.iter().enumerate() {
+        if i < global.selected.len() {
+          global.selected[i] += count;
+        }
+      }
+
+      // Aggregate HCL metrics
+      global.hcl += state.metrics.hcl;
+      global.hcl_hot += state.metrics.hcl_hot;
+      global.hcl_cold += state.metrics.hcl_cold;
+      global.random_fallback += state.metrics.random_fallback;
+      global.recovered_panics += state.metrics.recovered_panics;
+
+      // Aggregate eviction metrics
+      global.evictions_oldest += state.metrics.oldest;
+      global.evictions_worst += state.metrics.worst;
+      global.evictions_worst_hot += state.metrics.worst_hot;
+      global.evictions_worst_cold += state.metrics.worst_cold;
+      global.evictions_expired += state.metrics.expired;
+      global.evictions_used += state.metrics.used;
+      global.evictions_replica_removal += state.metrics.replica_removal;
+
+      // Aggregate pool stats
+      global.pool_size += state.metrics.size;
+      global.pool_size_hot += state.metrics.size_hot;
+      global.pool_size_cold += state.metrics.size_cold;
+      global.rif_threshold += state.metrics.rif_threshold;
+    }
+
+    global
+  }
+}

@@ -83,7 +83,7 @@ impl Prober {
 
     // if a replica returns None as the ip it's filtered out here, so the amount of probes sent
     // might be lower than the computed probe amount.
-    let replica_ips = Self::pick_replicas_to_probe(probe_amount, healthy_host_count)
+    let replica_ips = Self::pick_replicas_to_probe(probe_amount, healthy_host_count, None, None)
       .iter()
       .filter_map(|index| {
         let address = envoy_lb.get_healthy_host_address(0, *index)?;
@@ -112,15 +112,43 @@ impl Prober {
     floor as usize
   }
 
-  fn pick_replicas_to_probe(probe_amount: usize, healthy_host_count: usize) -> Vec<usize> {
+  /// Pick replicas to probe, optionally considering thread distribution
+  fn pick_replicas_to_probe(
+    probe_amount: usize,
+    healthy_host_count: usize,
+    thread_id: Option<usize>,
+    total_threads: Option<usize>,
+  ) -> Vec<usize> {
     let mut rng = ThreadRng::default();
 
-    let distinct_indices = sample(
-      &mut rng,
-      healthy_host_count,
-      probe_amount.min(healthy_host_count),
-    );
-    distinct_indices.into_vec()
+
+
+    if let (Some(tid), Some(total)) = (thread_id, total_threads) {
+      // Distribute probes across threads using round-robin
+      let mut indices = Vec::with_capacity(probe_amount.min(healthy_host_count));
+      let mut start = tid;
+      let mut count = 0;
+
+      while count < probe_amount && indices.len() < healthy_host_count {
+        if start >= healthy_host_count {
+          start = 0;
+        }
+        if !indices.contains(&start) {
+          indices.push(start);
+          count += 1;
+        }
+        start = (start + total) % healthy_host_count;
+      }
+      indices
+    } else {
+      // Fallback to random sampling if no thread info
+      sample(
+        &mut rng,
+        healthy_host_count,
+        probe_amount.min(healthy_host_count),
+      )
+      .into_vec()
+    }
   }
 
   async fn send_probes_and_update_pool(
@@ -228,10 +256,10 @@ mod tests {
   // Helper to create standard test dependencies
   fn setup_prober_deps() -> TestDeps {
     (
-      Arc::new(PoolState {
-        pool: ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
-        metrics: Recorder::new(),
-      }),
+      Arc::new(PoolState::new(
+        ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
+        Recorder::new(),
+      )),
       Arc::new(Mutex::new(RifDistribution::new(10, 0.5))),
       Arc::new(Mutex::new(ProbeRecorder::default())),
     )
@@ -385,7 +413,7 @@ mod tests {
   #[test]
   fn test_pick_replicas_to_probe_within_bounds() {
     let (healthy_count, amount) = (10, 3);
-    let replicas = Prober::pick_replicas_to_probe(amount, healthy_count);
+    let replicas = Prober::pick_replicas_to_probe(amount, healthy_count, None, None);
 
     assert_eq!(replicas.len(), amount);
     assert_eq!(
@@ -400,7 +428,7 @@ mod tests {
   #[test]
   fn test_pick_replicas_to_probe_exceeds_bounds() {
     let (healthy_count, amount) = (5, 10);
-    let replicas = Prober::pick_replicas_to_probe(amount, healthy_count);
+    let replicas = Prober::pick_replicas_to_probe(amount, healthy_count, None, None);
 
     assert_eq!(replicas.len(), healthy_count);
     assert_eq!(
@@ -411,14 +439,51 @@ mod tests {
 
   #[test]
   fn test_pick_replicas_to_probe_zero_amount() {
-    let indices = Prober::pick_replicas_to_probe(0, 10);
+    let indices = Prober::pick_replicas_to_probe(0, 10, None, None);
     assert!(indices.is_empty());
   }
 
   #[test]
   fn test_pick_replicas_to_probe_zero_healthy() {
-    let indices = Prober::pick_replicas_to_probe(5, 0);
+    let indices = Prober::pick_replicas_to_probe(5, 0, None, None);
     assert!(indices.is_empty());
+  }
+
+  #[test]
+  fn test_pick_replicas_to_probe_thread_distribution() {
+    // Test that thread distribution works correctly
+    let healthy_count = 10;
+    let probe_amount = 5;
+    let total_threads = 4;
+
+    // Test each thread gets different replicas
+    let mut all_indices = Vec::new();
+    for thread_id in 0 .. total_threads {
+      let indices = Prober::pick_replicas_to_probe(
+        probe_amount,
+        healthy_count,
+        Some(thread_id),
+        Some(total_threads),
+      );
+      all_indices.extend(indices);
+    }
+
+    // Should have good coverage of all replicas
+    let unique_replicas: std::collections::HashSet<_> = all_indices.into_iter().collect();
+    assert!(
+      unique_replicas.len() >= 5,
+      "Should cover at least 5 different replicas"
+    );
+
+    // Test that the distribution is deterministic for the same thread ID
+    let first_try =
+      Prober::pick_replicas_to_probe(probe_amount, healthy_count, Some(0), Some(total_threads));
+    let second_try =
+      Prober::pick_replicas_to_probe(probe_amount, healthy_count, Some(0), Some(total_threads));
+    assert_eq!(
+      first_try, second_try,
+      "Same thread ID should produce same results"
+    );
   }
 
   #[test]
