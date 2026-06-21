@@ -990,36 +990,37 @@ impl GlobalMetrics {
     };
 
     for pool in pools {
-      let state = pool;
+      let state = pool.lock();
+      let metrics = state.metrics.borrow();
 
       // Aggregate selection metrics
-      for (i, &count) in state.metrics.selected.iter().enumerate() {
+      for (i, &count) in metrics.selected.iter().enumerate() {
         if i < global.selected.len() {
           global.selected[i] += count;
         }
       }
 
       // Aggregate HCL metrics
-      global.hcl += state.metrics.hcl;
-      global.hcl_hot += state.metrics.hcl_hot;
-      global.hcl_cold += state.metrics.hcl_cold;
-      global.random_fallback += state.metrics.random_fallback;
-      global.recovered_panics += state.metrics.recovered_panics;
+      global.hcl += metrics.hcl;
+      global.hcl_hot += metrics.hcl_hot;
+      global.hcl_cold += metrics.hcl_cold;
+      global.random_fallback += metrics.random_fallback;
+      global.recovered_panics += metrics.recovered_panics;
 
       // Aggregate eviction metrics
-      global.evictions_oldest += state.metrics.oldest;
-      global.evictions_worst += state.metrics.worst;
-      global.evictions_worst_hot += state.metrics.worst_hot;
-      global.evictions_worst_cold += state.metrics.worst_cold;
-      global.evictions_expired += state.metrics.expired;
-      global.evictions_used += state.metrics.used;
-      global.evictions_replica_removal += state.metrics.replica_removal;
+      global.evictions_oldest += metrics.oldest;
+      global.evictions_worst += metrics.worst;
+      global.evictions_worst_hot += metrics.worst_hot;
+      global.evictions_worst_cold += metrics.worst_cold;
+      global.evictions_expired += metrics.expired;
+      global.evictions_used += metrics.used;
+      global.evictions_replica_removal += metrics.replica_removal;
 
       // Aggregate pool stats
-      global.pool_size += state.metrics.size;
-      global.pool_size_hot += state.metrics.size_hot;
-      global.pool_size_cold += state.metrics.size_cold;
-      global.rif_threshold += state.metrics.rif_threshold;
+      global.pool_size += metrics.size;
+      global.pool_size_hot += metrics.size_hot;
+      global.pool_size_cold += metrics.size_cold;
+      global.rif_threshold += metrics.rif_threshold;
     }
 
     global

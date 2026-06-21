@@ -77,7 +77,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
   fn new_load_balancer(&self, envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
     let probe_rate = self.lb_config.effective_probe_rate();
 
-    let mut local_probe_pool = Arc::new(PoolState::new(
+    let local_probe_pool = Arc::new(PoolState::new(
       ProbePool::new(
         self.lb_config.effective_pool_size(),
         Duration::from_millis(self.lb_config.effective_max_age_ms()),
@@ -86,9 +86,10 @@ impl LoadBalancerConfig for PrequalLbConfig {
       ),
       Recorder::new(),
     ));
-    Arc::get_mut(&mut local_probe_pool)
-      .unwrap()
+    local_probe_pool
+      .lock()
       .pool
+      .borrow_mut()
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), probe_rate);
     Box::new(PrequalLoadBalancer {
       envoy_lb_config: self.envoy_lb_config.clone(),
@@ -147,8 +148,7 @@ impl LoadBalancer for PrequalLoadBalancer {
 
       // Recreate everything from scratch
       *rec_guard = ProbeRecorder::default();
-      let pool_guard = Arc::get_mut(&mut self.probe_pool).unwrap();
-      *pool_guard = PoolState::new(
+      let new_pool = PoolState::new(
         ProbePool::new(
           self.lb_config.effective_pool_size(),
           Duration::from_millis(self.lb_config.effective_max_age_ms()),
@@ -157,10 +157,17 @@ impl LoadBalancer for PrequalLoadBalancer {
         ),
         Recorder::new(),
       );
-      pool_guard
+      new_pool
+        .lock()
         .pool
+        .borrow_mut()
         .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
-      pool_guard.metrics.record_recovery_from_panic();
+      new_pool
+        .lock()
+        .metrics
+        .borrow_mut()
+        .record_recovery_from_panic();
+      self.probe_pool = Arc::new(new_pool);
 
       // Drop the mutable borrow before recreating prober
       // pool_guard goes out of scope here
@@ -187,8 +194,11 @@ impl LoadBalancer for PrequalLoadBalancer {
     _num_hosts_added: usize,
     _num_hosts_removed: usize,
   ) {
-    Arc::make_mut(&mut self.probe_pool)
+    self
+      .probe_pool
+      .lock()
       .pool
+      .borrow_mut()
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
   }
 }
@@ -231,54 +241,60 @@ impl PrequalLoadBalancer {
     // Access rif distribution (thread-safe)
     let rif_threshold = self.rif_distribution.lock().get_rif_threshold();
 
-    // Extract metrics temporarily to avoid borrowing conflicts
-    let mut metrics = {
-      let state = Arc::make_mut(&mut self.probe_pool);
-      let pool_len = state.pool.len();
+    // Lock the pool for selection
+    let state = self.probe_pool.lock();
+    let pool_len = state.pool.borrow().len();
 
-      if pool_len >= 2 {
-        // Try pool selection first
-        if let Some(idx) =
-          state
-            .pool
-            .select_replica(Instant::now(), rif_threshold, &mut state.metrics)
+    if pool_len >= 2 {
+      // Try pool selection first
+      let mut pool = state.pool.borrow_mut();
+      let mut metrics = state.metrics.borrow_mut();
+      if let Some(idx) = pool.select_replica(Instant::now(), rif_threshold, &mut *metrics) {
+        // Record latency and return
+        metrics.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
+        // Commit metrics if needed
+        if self.should_commit(t0)
+          && let Some(lb_stats) = self.lb_stats.as_ref()
         {
-          // Record latency and return
-          state
-            .metrics
-            .record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
-          return Some(HostSelection::at_default_priority(idx));
+          let mut probe = self.recorder.lock();
+          metrics.commit_recorded(
+            envoy_lb,
+            self.envoy_lb_config.as_ref(),
+            lb_stats,
+            &mut probe,
+          );
         }
+        return Some(HostSelection::at_default_priority(idx));
       }
+    }
 
-      // Extract metrics for backup selection
-      std::mem::take(&mut state.metrics)
-    };
+    // Extract metrics for backup selection
+    let mut metrics = state.metrics.replace(Recorder::new());
+    drop(state); // Release the lock before backup selection
 
     // Perform backup selection (this can borrow self immutably)
     let selected_index = self.backup_selection(healthy_host_count, &mut metrics);
 
     // Put metrics back and record latency
     {
-      let state = Arc::make_mut(&mut self.probe_pool);
-      state.metrics = metrics;
+      let state = self.probe_pool.lock();
+      *state.metrics.borrow_mut() = metrics;
       state
         .metrics
+        .borrow_mut()
         .record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
-    }
-
-    // Commit done before, so that this call is included in the measured time
-    if self.should_commit(t0)
-      && let Some(lb_stats) = self.lb_stats.as_ref()
-    {
-      let mut probe = self.recorder.lock();
-      let state = Arc::make_mut(&mut self.probe_pool);
-      state.metrics.commit_recorded(
-        envoy_lb,
-        self.envoy_lb_config.as_ref(),
-        lb_stats,
-        &mut probe,
-      );
+      // Commit metrics if needed
+      if self.should_commit(t0)
+        && let Some(lb_stats) = self.lb_stats.as_ref()
+      {
+        let mut probe = self.recorder.lock();
+        state.metrics.borrow_mut().commit_recorded(
+          envoy_lb,
+          self.envoy_lb_config.as_ref(),
+          lb_stats,
+          &mut probe,
+        );
+      }
     }
 
     Some(HostSelection::at_default_priority(selected_index))
@@ -289,14 +305,11 @@ impl PrequalLoadBalancer {
   #[allow(dead_code)]
   fn sync_probe_pools(&mut self, other_pools: &[Arc<PoolState>], sync_window: Duration) -> bool {
     let mut synced_any = false;
-    let our_pool = Arc::make_mut(&mut self.probe_pool);
-
     for other_pool in other_pools {
-      if our_pool.sync_with(other_pool, sync_window) {
+      if self.probe_pool.sync_with(other_pool, sync_window) {
         synced_any = true;
       }
     }
-
     synced_any
   }
 

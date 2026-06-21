@@ -153,7 +153,7 @@ impl Prober {
 
   async fn send_probes_and_update_pool(
     replicas: Vec<Replica>,
-    mut probe_pool: Arc<PoolState>,
+    probe_pool: Arc<PoolState>,
     rif_distribution: Arc<Mutex<RifDistribution>>,
     recorder: Arc<Mutex<ProbeRecorder>>,
   ) {
@@ -186,8 +186,10 @@ impl Prober {
           rif_distribution.lock().push(probe_result.rif as u32);
 
           {
-            let st = Arc::make_mut(&mut probe_pool);
-            st.pool.push(entry, &mut st.metrics);
+            let st = probe_pool.lock();
+            let mut pool = st.pool.borrow_mut();
+            let mut metrics = st.metrics.borrow_mut();
+            pool.push(entry, &mut *metrics);
           }
           recorder
             .lock()
@@ -326,7 +328,7 @@ mod tests {
       prequal_common::HEADER_LATENCY_US
     );
     let addr = start_mock_server(response).await;
-    let (mut prober, _pool, rif, recorder) = setup_prober(1.0);
+    let (mut prober, pool, rif, recorder) = setup_prober(1.0);
 
     prober.send_probes(
       &MockEnvoyLoadBalancer {
@@ -337,9 +339,9 @@ mod tests {
 
     assert!(wait_for_condition(|| recorder.lock().ok.first().cloned().unwrap_or(0) > 0, 100).await);
     assert_eq!(rif.lock().get_rif_threshold(), 5);
-    // With thread-local pools, the prober's pool may not be updated by the async task
-    // Instead, verify that the probe was sent and processed by checking the recorder
-    assert!(recorder.lock().ok.first().cloned().unwrap_or(0) > 0);
+    // With the Mutex-based PoolState, the prober's pool IS updated by the async task
+    // This verifies the fix for the write-to-one-pool/select-from-another bug
+    assert!(wait_for_condition(|| !pool.lock().pool.borrow().is_empty(), 100).await);
   }
 
   #[tokio::test]
