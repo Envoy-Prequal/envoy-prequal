@@ -1,8 +1,6 @@
 use crate::metrics::{PoolRecorder, Recorder};
 use envoy_proxy_dynamic_modules_rust_sdk::envoy_log_warn;
-use parking_lot::Mutex;
 use std::cell::RefCell;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// An entry in the probe pool, constructed from the result of a probe to a replica, and
@@ -77,69 +75,48 @@ pub struct ProbePool {
 }
 
 /// The probe pool together with its metrics.
-/// Uses a Mutex to protect concurrent access from multiple threads.
+/// Uses RefCell for interior mutability to allow splitting pool and metrics borrows.
 #[derive(Clone)]
 pub struct PoolState {
-  inner: Arc<Mutex<PoolStateInner>>,
-}
-
-/// Inner state protected by the Mutex
-pub struct PoolStateInner {
   pub pool: RefCell<ProbePool>,
   pub metrics: RefCell<Recorder>,
-  pub last_sync_time: Instant,
+  last_sync_time: Instant,
 }
 
 impl PoolState {
   /// Create a new PoolState with current timestamp
   pub fn new(pool: ProbePool, metrics: Recorder) -> Self {
     Self {
-      inner: Arc::new(Mutex::new(PoolStateInner {
-        pool: RefCell::new(pool),
-        metrics: RefCell::new(metrics),
-        last_sync_time: Instant::now(),
-      })),
+      pool: RefCell::new(pool),
+      metrics: RefCell::new(metrics),
+      last_sync_time: Instant::now(),
     }
-  }
-
-  /// Lock the inner state for mutable access
-  pub fn lock(&self) -> parking_lot::MutexGuard<'_, PoolStateInner> {
-    self.inner.lock()
   }
 
   /// Synchronize this pool with another pool's recent entries
   /// Returns true if any entries were synchronized
-  pub fn sync_with(&self, other: &PoolState, sync_window: Duration) -> bool {
+  pub fn sync_with(&mut self, other: &PoolState, sync_window: Duration) -> bool {
     let sync_cutoff = Instant::now() - sync_window;
     let mut synced_any = false;
-    let other_inner = other.lock();
 
-    {
-      let mut inner = self.lock();
-      let other_pool = other_inner.pool.borrow();
-      for entry in &other_pool.entries {
-        // Only sync entries that are newer than our last sync and within the window
-        if entry.received_at > inner.last_sync_time && entry.received_at >= sync_cutoff {
-          // Check if we already have an entry for this replica
-          let pool = inner.pool.borrow();
-          if !pool
-            .entries
-            .iter()
-            .any(|e| e.replica_idx == entry.replica_idx)
-          {
-            // Push a copy of the entry to our pool
-            // Use RefCell to get mutable access to both pool and metrics
-            let mut pool = inner.pool.borrow_mut();
-            let mut metrics = inner.metrics.borrow_mut();
-            pool.push(entry.clone(), &mut *metrics);
-            synced_any = true;
-          }
+    let other_pool = other.pool.borrow();
+    for entry in &other_pool.entries {
+      // Only sync entries that are newer than our last sync and within the window
+      if entry.received_at > self.last_sync_time && entry.received_at >= sync_cutoff {
+        // Check if we already have an entry for this replica
+        let pool = self.pool.borrow();
+        if !pool.entries.iter().any(|e| e.replica_idx == entry.replica_idx) {
+          // Push a copy of the entry to our pool
+          let mut pool = self.pool.borrow_mut();
+          let mut metrics = self.metrics.borrow_mut();
+          pool.push(entry.clone(), &mut *metrics);
+          synced_any = true;
         }
       }
+    }
 
-      if synced_any {
-        inner.last_sync_time = Instant::now();
-      }
+    if synced_any {
+      self.last_sync_time = Instant::now();
     }
 
     synced_any
@@ -148,8 +125,7 @@ impl PoolState {
   /// Get entries that would be useful for synchronization with other pools
   pub fn get_sync_candidates(&self, sync_window: Duration) -> Vec<ProbeEntry> {
     let sync_cutoff = Instant::now() - sync_window;
-    let inner = self.lock();
-    let pool = inner.pool.borrow();
+    let pool = self.pool.borrow();
     pool
       .entries
       .iter()

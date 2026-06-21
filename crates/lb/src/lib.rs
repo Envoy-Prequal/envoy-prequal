@@ -77,7 +77,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
   fn new_load_balancer(&self, envoy_lb: &dyn EnvoyLoadBalancer) -> Box<dyn LoadBalancer> {
     let probe_rate = self.lb_config.effective_probe_rate();
 
-    let local_probe_pool = Arc::new(PoolState::new(
+    let local_probe_pool = PoolState::new(
       ProbePool::new(
         self.lb_config.effective_pool_size(),
         Duration::from_millis(self.lb_config.effective_max_age_ms()),
@@ -85,20 +85,18 @@ impl LoadBalancerConfig for PrequalLbConfig {
         self.lb_config.effective_r_remove(),
       ),
       Recorder::new(),
-    ));
+    );
     local_probe_pool
-      .lock()
       .pool
       .borrow_mut()
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), probe_rate);
     Box::new(PrequalLoadBalancer {
       envoy_lb_config: self.envoy_lb_config.clone(),
       lb_config: self.lb_config.clone(),
-      probe_pool: local_probe_pool.clone(),
+      probe_pool: local_probe_pool,
       rif_distribution: self.rif_distribution.clone(),
       prober: Prober::new(
         probe_rate,
-        local_probe_pool.clone(),
         self.rif_distribution.clone(),
         self.recorder.clone(),
       ),
@@ -115,7 +113,7 @@ impl LoadBalancerConfig for PrequalLbConfig {
 struct PrequalLoadBalancer {
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   lb_config: Arc<LbConfig>,
-  probe_pool: Arc<PoolState>,
+  probe_pool: PoolState,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober: Prober,
   probe_rate: f64,
@@ -148,7 +146,7 @@ impl LoadBalancer for PrequalLoadBalancer {
 
       // Recreate everything from scratch
       *rec_guard = ProbeRecorder::default();
-      let new_pool = PoolState::new(
+      self.probe_pool = PoolState::new(
         ProbePool::new(
           self.lb_config.effective_pool_size(),
           Duration::from_millis(self.lb_config.effective_max_age_ms()),
@@ -157,20 +155,16 @@ impl LoadBalancer for PrequalLoadBalancer {
         ),
         Recorder::new(),
       );
-      new_pool
-        .lock()
+      self
+        .probe_pool
         .pool
         .borrow_mut()
         .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
-      new_pool
-        .lock()
+      self
+        .probe_pool
         .metrics
         .borrow_mut()
         .record_recovery_from_panic();
-      self.probe_pool = Arc::new(new_pool);
-
-      // Drop the mutable borrow before recreating prober
-      // pool_guard goes out of scope here
 
       *rif_guard = RifDistribution::new(
         self.lb_config.effective_window_size(),
@@ -178,7 +172,6 @@ impl LoadBalancer for PrequalLoadBalancer {
       );
       self.prober = Prober::new(
         self.probe_rate,
-        self.probe_pool.clone(),
         self.rif_distribution.clone(),
         self.recorder.clone(),
       );
@@ -196,7 +189,6 @@ impl LoadBalancer for PrequalLoadBalancer {
   ) {
     self
       .probe_pool
-      .lock()
       .pool
       .borrow_mut()
       .refresh_b_reuse(envoy_lb.get_hosts_count(0), self.probe_rate);
@@ -236,26 +228,20 @@ impl PrequalLoadBalancer {
       return None;
     }
 
-    self.prober.send_probes(envoy_lb, healthy_host_count);
+    self.prober.send_probes(envoy_lb, healthy_host_count, &mut self.probe_pool);
 
     // Access rif distribution (thread-safe)
     let rif_threshold = self.rif_distribution.lock().get_rif_threshold();
 
-    // Lock the pool for selection
-    let state = self.probe_pool.lock();
-    let pool_len = state.pool.borrow().len();
-
-    if pool_len >= 2 {
-      // Try pool selection first
-      let mut pool = state.pool.borrow_mut();
-      let mut metrics = state.metrics.borrow_mut();
+    // Try pool selection first
+    if self.probe_pool.pool.borrow().len() >= 2 {
+      let mut pool = self.probe_pool.pool.borrow_mut();
+      let mut metrics = self.probe_pool.metrics.borrow_mut();
       if let Some(idx) = pool.select_replica(Instant::now(), rif_threshold, &mut *metrics) {
         // Record latency and return
         metrics.record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
         // Commit metrics if needed
-        if self.should_commit(t0)
-          && let Some(lb_stats) = self.lb_stats.as_ref()
-        {
+        if self.should_commit(t0) && let Some(lb_stats) = self.lb_stats.as_ref() {
           let mut probe = self.recorder.lock();
           metrics.commit_recorded(
             envoy_lb,
@@ -268,33 +254,27 @@ impl PrequalLoadBalancer {
       }
     }
 
-    // Extract metrics for backup selection
-    let mut metrics = state.metrics.replace(Recorder::new());
-    drop(state); // Release the lock before backup selection
+    // Perform backup selection
+    let selected_index = self.backup_selection(healthy_host_count, &mut self.probe_pool.metrics.borrow_mut());
 
-    // Perform backup selection (this can borrow self immutably)
-    let selected_index = self.backup_selection(healthy_host_count, &mut metrics);
-
-    // Put metrics back and record latency
-    {
-      let state = self.probe_pool.lock();
-      *state.metrics.borrow_mut() = metrics;
-      state
+    // Record latency and commit metrics if needed
+    self
+      .probe_pool
+      .metrics
+      .borrow_mut()
+      .record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
+    if self.should_commit(t0) && let Some(lb_stats) = self.lb_stats.as_ref() {
+      let mut probe = self.recorder.lock();
+      self
+        .probe_pool
         .metrics
         .borrow_mut()
-        .record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
-      // Commit metrics if needed
-      if self.should_commit(t0)
-        && let Some(lb_stats) = self.lb_stats.as_ref()
-      {
-        let mut probe = self.recorder.lock();
-        state.metrics.borrow_mut().commit_recorded(
+        .commit_recorded(
           envoy_lb,
           self.envoy_lb_config.as_ref(),
           lb_stats,
           &mut probe,
         );
-      }
     }
 
     Some(HostSelection::at_default_priority(selected_index))
@@ -303,26 +283,28 @@ impl PrequalLoadBalancer {
   /// Synchronize this thread's probe pool with other threads' pools
   /// Returns true if any synchronization occurred
   #[allow(dead_code)]
-  fn sync_probe_pools(&mut self, other_pools: &[Arc<PoolState>], sync_window: Duration) -> bool {
+  fn sync_probe_pools(&mut self, other_pools: &[&PoolState], sync_window: Duration) -> bool {
     let mut synced_any = false;
+
     for other_pool in other_pools {
       if self.probe_pool.sync_with(other_pool, sync_window) {
         synced_any = true;
       }
     }
+
     synced_any
   }
 
   /// Get this thread's probe pool for synchronization with other threads
   #[allow(dead_code)]
-  fn get_probe_pool(&self) -> Arc<PoolState> {
-    self.probe_pool.clone()
+  fn get_probe_pool(&self) -> &PoolState {
+    &self.probe_pool
   }
 
   /// Aggregate metrics from multiple thread-local pools
   #[allow(dead_code)]
   fn aggregate_global_metrics(
-    all_pools: &[Arc<PoolState>],
+    all_pools: &[&PoolState],
     max_replica_count: usize,
   ) -> GlobalMetrics {
     GlobalMetrics::aggregate_from_pools(all_pools, max_replica_count)

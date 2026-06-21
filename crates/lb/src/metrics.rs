@@ -983,17 +983,17 @@ pub struct GlobalMetrics {
 
 impl GlobalMetrics {
   /// Aggregate metrics from multiple thread-local pools
-  pub fn aggregate_from_pools(pools: &[Arc<PoolState>], max_replica_count: usize) -> Self {
+  pub fn aggregate_from_pools(pools: &[&PoolState], max_replica_count: usize) -> Self {
     let mut global = Self {
       selected: vec![0; max_replica_count],
       ..Default::default()
     };
 
     for pool in pools {
-      let state = pool.lock();
-      let metrics = state.metrics.borrow();
+      let state = *pool;
 
       // Aggregate selection metrics
+      let metrics = state.metrics.borrow();
       for (i, &count) in metrics.selected.iter().enumerate() {
         if i < global.selected.len() {
           global.selected[i] += count;
