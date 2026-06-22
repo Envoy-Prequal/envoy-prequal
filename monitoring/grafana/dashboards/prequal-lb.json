@@ -1645,7 +1645,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Error of the Gaussian RIF-threshold estimator: the LB-reported prequal_lb_rif_threshold minus the actual q_rif=0.6 quantile of the live cluster RIF distribution. Zero means the estimator hits the target quantile exactly. Positive = overshoot (threshold too high, too few replicas marked hot); negative = undershoot. Quantifies the Gaussian approximation error (vs the exact empirical-quantile alternative).",
+      "description": "Error of the Gaussian RIF-threshold estimator: the LB-reported prequal_lb_rif_threshold minus the actual $q_rif quantile of the live cluster RIF distribution. The quantile tracks the LB's configured q_rif (via the $q_rif dashboard variable, sourced from the prequal_lb_q_rif info gauge), so estimate and actual always target the same quantile. Zero means the estimator hits the target quantile exactly. Positive = overshoot (threshold too high, too few replicas marked hot); negative = undershoot. Quantifies the Gaussian approximation error (vs the exact empirical-quantile alternative).",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -1731,8 +1731,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "envoy_dynamicmodulescustom_prequal_lb_rif_threshold{job=\"envoy\"} - on() group_left() quantile(0.6, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"})",
-          "legendFormat": "estimate − actual (q_rif=0.6)",
+          "expr": "envoy_dynamicmodulescustom_prequal_lb_rif_threshold{job=\"envoy\"} - on() group_left() quantile($q_rif, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"})",
+          "legendFormat": "estimate − actual (q_rif=$q_rif)",
           "range": true,
           "refId": "A"
         }
@@ -1748,7 +1748,32 @@
     "lb"
   ],
   "templating": {
-    "list": []
+    "list": [
+      {
+        "current": {},
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(envoy_dynamicmodulescustom_prequal_lb_q_rif, q_rif)",
+        "description": "The q_rif quantile the LB is actually configured with, read from the prequal_lb_q_rif info gauge. Drives the RIF threshold estimate-error panel so it never drifts from the running config.",
+        "hide": 0,
+        "includeAll": false,
+        "label": "q_rif",
+        "multi": false,
+        "name": "q_rif",
+        "options": [],
+        "query": {
+          "qryType": 1,
+          "query": "label_values(envoy_dynamicmodulescustom_prequal_lb_q_rif, q_rif)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "regex": "",
+        "sort": 3,
+        "type": "query"
+      }
+    ]
   },
   "time": {
     "from": "now-5m",

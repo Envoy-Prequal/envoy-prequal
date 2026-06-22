@@ -57,6 +57,9 @@ fn new_lb_config_from_parsed(
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
 ) -> PrequalLbConfig {
   let lb_stats = LbStats::register(&*envoy_lb_config);
+  if let Some(stats) = &lb_stats {
+    stats.publish_config(&*envoy_lb_config, lb_config.effective_q_rif());
+  }
 
   PrequalLbConfig {
     envoy_lb_config: envoy_lb_config.clone(),
