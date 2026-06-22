@@ -176,14 +176,16 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
   }
 }
 
+
+
 #[cfg(test)]
 mod tests {
   use super::*;
   use envoy_proxy_dynamic_modules_rust_sdk::{EnvoyBuffer, MockEnvoyHttpFilter};
+  use parking_lot::Mutex;
   use prequal_common::ProbePayload;
-  use std::sync::Mutex;
-
-  static TEST_LOCK: Mutex<()> = Mutex::new(());
+  use std::sync::OnceLock;
+  // Tests that touch global `state` are serialized via `lock_tests()`.
 
   fn make_filter() -> ResponderFilter {
     ResponderFilter {
@@ -197,9 +199,17 @@ mod tests {
     }
   }
 
+  #[cfg(test)]
+  pub(crate) static TEST_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
+
+  #[cfg(test)]
+  pub(crate) fn lock_tests() -> parking_lot::MutexGuard<'static, ()> {
+    TEST_MUTEX.get_or_init(|| Mutex::new(())).lock()
+  }
+
   #[test]
   fn probe_get_sends_payload() {
-    let _guard = TEST_LOCK.lock().unwrap();
+    let _guard = lock_tests();
     state::reset_rif_for_tests();
 
     let mut filter = make_filter();
@@ -251,7 +261,7 @@ mod tests {
 
   #[test]
   fn probe_wrong_method_returns_405() {
-    let _guard = TEST_LOCK.lock().unwrap();
+    let _guard = lock_tests();
     state::reset_rif_for_tests();
 
     let mut filter = make_filter();
@@ -285,7 +295,7 @@ mod tests {
 
   #[test]
   fn on_stream_complete_records_sample_and_metrics() {
-    let _guard = TEST_LOCK.lock().unwrap();
+    let _guard = lock_tests();
     state::reset_rif_for_tests();
 
     let mut filter = make_filter();
@@ -312,7 +322,7 @@ mod tests {
 
   #[test]
   fn drop_abandons_active_request() {
-    let _guard = TEST_LOCK.lock().unwrap();
+    let _guard = lock_tests();
     state::reset_rif_for_tests();
     state::on_job_arrival();
 
@@ -325,7 +335,7 @@ mod tests {
 
   #[test]
   fn drop_noop_when_not_started() {
-    let _guard = TEST_LOCK.lock().unwrap();
+    let _guard = lock_tests();
     state::reset_rif_for_tests();
     state::on_job_arrival();
 
@@ -335,5 +345,154 @@ mod tests {
     assert_eq!(state::current_rif(), 1);
     state::on_job_abandon();
     assert_eq!(state::current_rif(), 0);
+  }
+
+  #[test]
+  fn on_stream_complete_noops_for_probe() {
+    let _guard = lock_tests();
+    state::reset_rif_for_tests();
+
+    let mut filter = make_filter();
+    let mut envoy = MockEnvoyHttpFilter::default();
+
+    // Make this a probe (path == /probe, method == GET).
+    envoy
+      .expect_get_request_header_value()
+      .times(2)
+      .returning(|key| match key {
+        ":path" => Some(EnvoyBuffer::new(b"/probe")),
+        ":method" => Some(EnvoyBuffer::new(b"GET")),
+        _ => None,
+      });
+    envoy
+      .expect_send_response()
+      .times(1)
+      .returning(|_, _, _, _| ());
+    envoy
+      .expect_record_histogram_value()
+      .times(1)
+      .returning(|_, _| Ok(()));
+    envoy
+      .expect_increment_counter()
+      .times(1)
+      .returning(|_, _| Ok(()));
+    envoy.expect_set_gauge().times(1).returning(|_, _| Ok(()));
+
+    let status = filter.on_request_headers(&mut envoy, false);
+    assert_eq!(
+      status,
+      abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::StopIteration
+    );
+    assert!(filter.is_probe);
+
+    // on_stream_complete should be a no-op for probes and must not panic
+    // or call any metric helpers. We set expectations of zero calls for the
+    // metrics to ensure no additional interactions occur.
+    let mut envoy2 = MockEnvoyHttpFilter::default();
+    envoy2.expect_increment_counter().times(0);
+    envoy2.expect_set_gauge().times(0);
+    filter.on_stream_complete(&mut envoy2);
+  }
+
+  #[test]
+  fn missing_path_is_treated_as_data_request() {
+    let _guard = lock_tests();
+    state::reset_rif_for_tests();
+
+    let mut filter = make_filter();
+    let mut envoy = MockEnvoyHttpFilter::default();
+
+    // No :path header -> treated as non-probe data request.
+    envoy
+      .expect_get_request_header_value()
+      .times(1)
+      .returning(|_| None);
+    envoy.expect_set_gauge().times(2).returning(|_, _| Ok(()));
+    envoy
+      .expect_increment_counter()
+      .times(1)
+      .returning(|_, _| Ok(()));
+
+    let status = filter.on_request_headers(&mut envoy, false);
+    assert_eq!(
+      status,
+      abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue
+    );
+    filter.on_stream_complete(&mut envoy);
+    assert!(filter.started.is_none());
+  }
+
+  #[test]
+  fn program_init_returns_true() {
+    // program_init is called at module load and should always return true.
+    assert!(program_init());
+  }
+
+  #[test]
+  fn probe_with_missing_method_returns_405() {
+    let _guard = lock_tests();
+    state::reset_rif_for_tests();
+
+    let mut filter = make_filter();
+    let mut envoy = MockEnvoyHttpFilter::default();
+
+    // /probe request but no :method header -> defaults to false -> 405
+    envoy
+      .expect_get_request_header_value()
+      .times(2)
+      .returning(|key| match key {
+        ":path" => Some(EnvoyBuffer::new(b"/probe")),
+        _ => None,
+      });
+    envoy
+      .expect_send_response()
+      .times(1)
+      .returning(|status, _headers, body, _| {
+        assert_eq!(status, 405);
+        assert!(body.is_some());
+      });
+    envoy.expect_record_histogram_value().times(0);
+    envoy.expect_increment_counter().times(0);
+
+    let status = filter.on_request_headers(&mut envoy, false);
+    assert_eq!(
+      status,
+      abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::StopIteration
+    );
+  }
+
+
+
+  #[test]
+  fn responder_filter_config_new_http_filter_inherent_path() {
+    // Construct ResponderFilterConfig directly and exercise the trait impl's
+    // new_http_filter path without going through Envoy config plumbing.
+    let cfg = ResponderFilterConfig {
+      rif: EnvoyGaugeId(1),
+      probes: EnvoyCounterId(2),
+      samples: EnvoyCounterId(3),
+      probe_handle_us: EnvoyHistogramId(4),
+    };
+
+    let mut envoy = envoy_proxy_dynamic_modules_rust_sdk::MockEnvoyHttpFilter::default();
+    // Call the trait method explicitly for the mock Envoy filter type.
+    let mut filter =
+      <ResponderFilterConfig as envoy_proxy_dynamic_modules_rust_sdk::HttpFilterConfig<
+        envoy_proxy_dynamic_modules_rust_sdk::MockEnvoyHttpFilter,
+      >>::new_http_filter(&cfg, &mut envoy);
+
+    // Missing :path -> treated as data request -> Continue
+    envoy
+      .expect_get_request_header_value()
+      .times(1)
+      .returning(|_| None);
+    // The filter increments the RIF and updates the gauge on arrival.
+    envoy.expect_set_gauge().times(1).returning(|_, _| Ok(()));
+
+    let status = filter.on_request_headers(&mut envoy, false);
+    assert_eq!(
+      status,
+      abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue
+    );
   }
 }

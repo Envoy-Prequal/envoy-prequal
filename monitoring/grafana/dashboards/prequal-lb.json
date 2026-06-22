@@ -111,7 +111,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(envoy_dynamicmodulescustom_prequal_lb_probes_sent{job=\"envoy\"}[30s]))",
+          "expr": "sum(rate(envoy_dynamicmodulescustom_prequal_lb_probes_sent{job=\"envoy\"}[10s]))",
           "legendFormat": "sent",
           "range": true,
           "refId": "A"
@@ -122,7 +122,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(envoy_dynamicmodulescustom_prequal_lb_probes_ok{job=\"envoy\"}[30s]))",
+          "expr": "sum(rate(envoy_dynamicmodulescustom_prequal_lb_probes_ok{job=\"envoy\"}[10s]))",
           "legendFormat": "ok",
           "range": true,
           "refId": "B"
@@ -133,7 +133,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(envoy_dynamicmodulescustom_prequal_lb_probes_failed{job=\"envoy\"}[30s]))",
+          "expr": "sum(rate(envoy_dynamicmodulescustom_prequal_lb_probes_failed{job=\"envoy\"}[10s]))",
           "legendFormat": "failed",
           "range": true,
           "refId": "C"
@@ -144,7 +144,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(envoy_dynamicmodulescustom_prequal_lb_probes_timeout{job=\"envoy\"}[30s]))",
+          "expr": "sum(rate(envoy_dynamicmodulescustom_prequal_lb_probes_timeout{job=\"envoy\"}[10s]))",
           "legendFormat": "timeout",
           "range": true,
           "refId": "D"
@@ -244,7 +244,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_probe_rtt_us_bucket{job=\"envoy\"}[30s])))",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_probe_rtt_us_bucket{job=\"envoy\"}[10s])))",
           "legendFormat": "LB p50",
           "range": true,
           "refId": "A"
@@ -255,7 +255,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_probe_rtt_us_bucket{job=\"envoy\"}[30s])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_probe_rtt_us_bucket{job=\"envoy\"}[10s])))",
           "legendFormat": "LB p95",
           "range": true,
           "refId": "B"
@@ -266,7 +266,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_probe_rtt_us_bucket{job=\"envoy\"}[30s])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_probe_rtt_us_bucket{job=\"envoy\"}[10s])))",
           "legendFormat": "LB p99",
           "range": true,
           "refId": "C"
@@ -276,8 +276,10 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_responder_probe_handle_us_bucket{job=\"service_sidecars\"}[30s])))",
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_responder_probe_handle_us_bucket{job=\"envoy\"}[10s])))",
           "legendFormat": "server p99 (handle)",
+          "range": true,
           "refId": "D"
         }
       ],
@@ -375,7 +377,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by(replica) (rate(envoy_dynamicmodulescustom_prequal_lb_probes_sent{job=\"envoy\"}[30s]))",
+          "expr": "sum by(replica) (rate(envoy_dynamicmodulescustom_prequal_lb_probes_sent{job=\"envoy\"}[10s]))",
           "legendFormat": "{{replica}}",
           "range": true,
           "refId": "A"
@@ -475,7 +477,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by(replica) (rate(envoy_dynamicmodulescustom_prequal_lb_probes_ok{job=\"envoy\"}[30s]))",
+          "expr": "sum by(replica) (rate(envoy_dynamicmodulescustom_prequal_lb_probes_ok{job=\"envoy\"}[10s]))",
           "legendFormat": "{{replica}}",
           "range": true,
           "refId": "A"
@@ -575,7 +577,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by(replica) (rate(envoy_dynamicmodulescustom_prequal_lb_probes_failed{job=\"envoy\"}[30s]))",
+          "expr": "sum by(replica) (rate(envoy_dynamicmodulescustom_prequal_lb_probes_failed{job=\"envoy\"}[10s]))",
           "legendFormat": "{{replica}}",
           "range": true,
           "refId": "A"
@@ -675,7 +677,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by(replica) (rate(envoy_dynamicmodulescustom_prequal_lb_probes_timeout{job=\"envoy\"}[30s]))",
+          "expr": "sum by(replica) (rate(envoy_dynamicmodulescustom_prequal_lb_probes_timeout{job=\"envoy\"}[10s]))",
           "legendFormat": "{{replica}}",
           "range": true,
           "refId": "A"
@@ -775,8 +777,10 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.50, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_choose_host_latency_us_bucket{job=\"envoy\"}[30s])))",
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_choose_host_latency_us_bucket{job=\"envoy\"}[10s])))",
           "legendFormat": "p50",
+          "range": true,
           "refId": "A"
         },
         {
@@ -784,8 +788,10 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_choose_host_latency_us_bucket{job=\"envoy\"}[30s])))",
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_choose_host_latency_us_bucket{job=\"envoy\"}[10s])))",
           "legendFormat": "p95",
+          "range": true,
           "refId": "B"
         },
         {
@@ -793,8 +799,10 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_choose_host_latency_us_bucket{job=\"envoy\"}[30s])))",
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(envoy_dynamicmodulescustom_prequal_lb_choose_host_latency_us_bucket{job=\"envoy\"}[10s])))",
           "legendFormat": "p99",
+          "range": true,
           "refId": "C"
         }
       ],
@@ -892,7 +900,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_select_hcl_hot{job=\"envoy\"}[30s])",
+          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_select_hcl_hot{job=\"envoy\"}[10s])",
           "interval": "",
           "legendFormat": "hcl hot",
           "range": true,
@@ -904,7 +912,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_select_hcl_cold{job=\"envoy\"}[30s])",
+          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_select_hcl_cold{job=\"envoy\"}[10s])",
           "hide": false,
           "interval": "",
           "legendFormat": "hcl cold",
@@ -917,7 +925,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_select_random_fallback{job=\"envoy\"}[30s])",
+          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_select_random_fallback{job=\"envoy\"}[10s])",
           "hide": false,
           "interval": "",
           "legendFormat": "random",
@@ -1132,7 +1140,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "avg(quantile_over_time(0.5, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s]))",
+          "expr": "avg(quantile_over_time(0.5, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"}[30s]))",
           "legendFormat": "cluster RIF p50",
           "range": true,
           "refId": "B"
@@ -1143,7 +1151,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "avg(quantile_over_time(0.95, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s]))",
+          "expr": "avg(quantile_over_time(0.95, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"}[30s]))",
           "legendFormat": "cluster RIF p95",
           "range": true,
           "refId": "C"
@@ -1154,7 +1162,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max(quantile_over_time(0.99, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"service_sidecars\"}[30s]))",
+          "expr": "max(quantile_over_time(0.99, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"}[30s]))",
           "legendFormat": "cluster RIF p99",
           "range": true,
           "refId": "D"
@@ -1367,7 +1375,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_oldest{job=\"envoy\"}[30s])",
+          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_oldest{job=\"envoy\"}[10s])",
           "legendFormat": "oldest",
           "range": true,
           "refId": "A"
@@ -1378,7 +1386,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_worst_hot{job=\"envoy\"}[30s])",
+          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_worst_hot{job=\"envoy\"}[10s])",
           "legendFormat": "worst hot",
           "range": true,
           "refId": "B"
@@ -1389,7 +1397,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_worst_cold{job=\"envoy\"}[30s])",
+          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_worst_cold{job=\"envoy\"}[10s])",
           "legendFormat": "worst cold",
           "range": true,
           "refId": "C"
@@ -1400,7 +1408,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_expired{job=\"envoy\"}[30s])",
+          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_expired{job=\"envoy\"}[10s])",
           "legendFormat": "expired",
           "range": true,
           "refId": "D"
@@ -1411,7 +1419,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_used{job=\"envoy\"}[30s])",
+          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_used{job=\"envoy\"}[10s])",
           "hide": false,
           "legendFormat": "used",
           "range": true,
@@ -1423,7 +1431,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_replica_removal{job=\"envoy\"}[30s])",
+          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_replica_removal{job=\"envoy\"}[10s])",
           "hide": false,
           "legendFormat": "replica removal",
           "range": true,
@@ -1524,13 +1532,212 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(envoy_dynamicmodulescustom_prequal_lb_evict_oldest_age{job=\"envoy\"}[30s])",
+          "expr": "envoy_dynamicmodulescustom_prequal_lb_evict_oldest_age{job=\"envoy\"}",
           "legendFormat": "age",
           "range": true,
           "refId": "A"
         }
       ],
       "title": "Oldest evicted probe",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "The LB should never panic. But in case it does, there is a panic handler at the LB boundary. This handler tries to deal with unwindable panics, and recover from them. How often that has happened is displayed here.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 62
+      },
+      "id": 17,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "envoy_dynamicmodulescustom_prequal_lb_recovered_panics{job=\"envoy\"}",
+          "legendFormat": "count",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Recovered panics",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Error of the Gaussian RIF-threshold estimator: the LB-reported prequal_lb_rif_threshold minus the actual $q_rif quantile of the live cluster RIF distribution. The quantile tracks the LB's configured q_rif (via the $q_rif dashboard variable, sourced from the prequal_lb_q_rif info gauge), so estimate and actual always target the same quantile. Zero means the estimator hits the target quantile exactly. Positive = overshoot (threshold too high, too few replicas marked hot); negative = undershoot. Quantifies the Gaussian approximation error (vs the exact empirical-quantile alternative).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 62
+      },
+      "id": 18,
+      "options": {
+        "legend": {
+          "calcs": [
+            "last",
+            "max",
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "envoy_dynamicmodulescustom_prequal_lb_rif_threshold{job=\"envoy\"} - on() group_left() quantile($q_rif, envoy_dynamicmodulescustom_prequal_responder_rif{job=\"envoy\"})",
+          "legendFormat": "estimate − actual (q_rif=$q_rif)",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "RIF threshold estimate error (Gaussian est − actual q_rif quantile)",
       "type": "timeseries"
     }
   ],
@@ -1541,7 +1748,32 @@
     "lb"
   ],
   "templating": {
-    "list": []
+    "list": [
+      {
+        "current": {},
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(envoy_dynamicmodulescustom_prequal_lb_q_rif, q_rif)",
+        "description": "The q_rif quantile the LB is actually configured with, read from the prequal_lb_q_rif info gauge. Drives the RIF threshold estimate-error panel so it never drifts from the running config.",
+        "hide": 0,
+        "includeAll": false,
+        "label": "q_rif",
+        "multi": false,
+        "name": "q_rif",
+        "options": [],
+        "query": {
+          "qryType": 1,
+          "query": "label_values(envoy_dynamicmodulescustom_prequal_lb_q_rif, q_rif)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "regex": "",
+        "sort": 3,
+        "type": "query"
+      }
+    ]
   },
   "time": {
     "from": "now-5m",
@@ -1551,6 +1783,6 @@
   "timezone": "browser",
   "title": "Prequal LB — Decision Quality",
   "uid": "prequal-lb",
-  "version": 6,
+  "version": 1,
   "weekStart": ""
 }

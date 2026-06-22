@@ -131,7 +131,7 @@ inclusive_language_check:
   stage: static_checks
   script:
     - brew install get-woke/tap/woke
-    - woke .
+    - woke . --exit-1-on-failure
 
 run_bench:
   image: python:slim-bookworm

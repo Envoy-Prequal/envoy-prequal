@@ -15,8 +15,8 @@ struct ProbeInputs {
   latency_b: Vec<u32>,
 }
 
-struct DummyPoolRecorder;
-impl PoolRecorder for DummyPoolRecorder {
+struct PlaceholderPoolRecorder;
+impl PoolRecorder for PlaceholderPoolRecorder {
   fn record_hcl_selection(&mut self, _: u32, _: prequal::probe_pool::HclClassification) {}
   fn record_oldest_eviction(&mut self, _: u64) {}
   fn record_worst_eviction(&mut self, _: prequal::probe_pool::HclClassification) {}
@@ -56,7 +56,7 @@ fn generate_inputs(iterations: u64) -> ProbeInputs {
 }
 
 fn exercise_probe_pool(iterations: u64, inputs: &ProbeInputs) {
-  let mut rec = DummyPoolRecorder;
+  let mut rec = PlaceholderPoolRecorder;
   let mut pool = ProbePool::new(16, Duration::from_secs(60), 0.0, 0.5);
   pool.set_b_reuse(4.0);
   let start = Instant::now();
