@@ -858,10 +858,12 @@ mod tests {
 
   #[test]
   fn test_refresh_b_reuse_normal_path() {
-    let mut p = pool(10, 1.0, 0.0);
-    p.refresh_b_reuse(100, 2.0); // denominator = 0.9 * 2.0 - 0.5 = 1.3 > 0.01
-    assert!(p.b_reuse < f32::MAX);
-    assert!(p.b_reuse >= 1.0);
+    let mut p = pool(10, 1.0, 0.0); // pool_size = 10, r_remove = 0.0, reuse_delta = 0.0
+    // denominator = (1 - 10/100) * 1.0 - 0.0 = 0.9; b_reuse = (1 + 0.0) / 0.9 ≈ 1.111
+    p.refresh_b_reuse(100, 1.0);
+    assert!(p.b_reuse < f32::MAX); // not clamped to the infinite-denominator ceiling
+    assert!(p.b_reuse > 1.0); // computed value, above the floor clamp
+    assert!((p.b_reuse - 1.0 / 0.9).abs() < 1e-5);
   }
 
   #[test]

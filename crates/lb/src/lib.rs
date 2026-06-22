@@ -44,16 +44,21 @@ fn new_lb_config(
   // (no registered descriptor), so _config is always empty in practice. The
   // LB reads its config from an out-of-band file instead.
   let lb_config = config::load()?;
-  new_lb_config_from_parsed(lb_config, envoy_lb_config)
+  Some(Box::new(new_lb_config_from_parsed(
+    lb_config,
+    envoy_lb_config,
+  )))
 }
 
+/// Build a `PrequalLbConfig` from an already-parsed `LbConfig`. Returns the concrete type (not a
+/// boxed trait object) so tests can construct one and inspect its internal state directly.
 fn new_lb_config_from_parsed(
   lb_config: LbConfig,
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
-) -> Option<Box<dyn LoadBalancerConfig>> {
+) -> PrequalLbConfig {
   let lb_stats = LbStats::register(&*envoy_lb_config);
 
-  Some(Box::new(PrequalLbConfig {
+  PrequalLbConfig {
     envoy_lb_config: envoy_lb_config.clone(),
     probe_pool: Arc::new(Mutex::new(PoolState {
       pool: ProbePool::new(
@@ -73,7 +78,7 @@ fn new_lb_config_from_parsed(
     recorder: Arc::new(Mutex::new(ProbeRecorder::default())),
     commit_start: Instant::now(),
     commit_deadline: Arc::new(AtomicU64::new(0)),
-  }))
+  }
 }
 
 declare_load_balancer_init_functions!(program_init, new_lb_config);
@@ -307,28 +312,9 @@ mod tests {
 
     let cfg_arc = Arc::new(cfg);
 
-    // 3. Instantiate PrequalLbConfig directly to avoid unsafe downcasting
-    let lb_config_obj = PrequalLbConfig {
-      envoy_lb_config: cfg_arc.clone(),
-      probe_pool: Arc::new(Mutex::new(PoolState {
-        pool: ProbePool::new(
-          lb_config.effective_pool_size(),
-          Duration::from_millis(lb_config.effective_max_age_ms()),
-          lb_config.effective_reuse_delta(),
-          lb_config.effective_r_remove(),
-        ),
-        metrics: Recorder::new(),
-      })),
-      rif_distribution: Arc::new(Mutex::new(RifDistribution::new(
-        lb_config.effective_window_size(),
-        lb_config.effective_q_rif(),
-      ))),
-      lb_config: Arc::new(lb_config),
-      lb_stats: LbStats::register(&*cfg_arc),
-      recorder: Arc::new(Mutex::new(ProbeRecorder::default())),
-      commit_start: Instant::now(),
-      commit_deadline: Arc::new(AtomicU64::new(0)),
-    };
+    // 3. Build PrequalLbConfig via the production helper. It returns the concrete type, so we avoid
+    //    both unsafe downcasting and duplicating the construction logic here.
+    let lb_config_obj = new_lb_config_from_parsed(lb_config, cfg_arc.clone());
 
     // 4. Instantiate LoadBalancer
     let mut envoy_lb = MockEnvoyLoadBalancer::new();
