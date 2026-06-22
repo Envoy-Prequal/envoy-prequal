@@ -179,8 +179,8 @@ fn record_sample(r: &Ring, rif: u32, latency_us: u32, now: Instant) {
 /// Build a probe response: the current in-flight count plus an estimated
 /// latency drawn from recent samples.
 ///
-/// Latency is the median of samples whose arrival RIF is within ±1 of the
-/// current RIF; falls back to the median of all in-window samples when fewer
+/// Latency is the mean of samples whose arrival RIF is within ±1 of the
+/// current RIF; falls back to the mean of all in-window samples when fewer
 /// than 3 such samples exist, or 0 when no samples exist.
 pub fn probe_response() -> ProbePayload {
   let s = state();
@@ -191,7 +191,7 @@ pub fn probe_response() -> ProbePayload {
 ///
 /// Read-only: probes never mutate buckets, and stale entries are skipped in the
 /// scan rather than evicted (eviction is the writer's job). Each bucket's read
-/// lock is held just long enough to copy latencies out; the median sort runs
+/// lock is held just long enough to copy latencies out; the mean is computed
 /// after the guards drop.
 fn compute_probe(ring: &Ring, rif: u32, now: Instant) -> ProbePayload {
   let rif = rif.min(MAX_RIF);
@@ -211,9 +211,9 @@ fn compute_probe(ring: &Ring, rif: u32, now: Instant) -> ProbePayload {
   }
 
   let latency_us = if bucket_samples.len() >= 3 {
-    median(&mut bucket_samples)
+    mean(&mut bucket_samples)
   } else {
-    // Fallback: too few samples near the current RIF — widen to the median
+    // Fallback: too few samples near the current RIF — widen to the mean
     // of every in-window sample. Rare path; walks all buckets.
     let mut all_samples: SmallVec<[u32; 64]> = SmallVec::new();
     for (_, bucket) in ring.iter() {
@@ -227,16 +227,16 @@ fn compute_probe(ring: &Ring, rif: u32, now: Instant) -> ProbePayload {
     if all_samples.is_empty() {
       0
     } else {
-      median(&mut all_samples)
+      mean(&mut all_samples)
     }
   };
 
   ProbePayload { rif, latency_us }
 }
 
-fn median<A: smallvec::Array<Item = u32>>(v: &mut SmallVec<A>) -> u32 {
-  let mid = v.len() / 2;
-  *v.select_nth_unstable(mid).1
+fn mean<A: smallvec::Array<Item = u32>>(v: &mut SmallVec<A>) -> u32 {
+  let sum: u64 = v.iter().map(|&x| x as u64).sum();
+  (sum / v.len() as u64) as u32
 }
 
 #[cfg(test)]
@@ -317,13 +317,13 @@ mod tests {
     let now = Instant::now();
     // Only one sample near cur (bucket 7), below the 3-sample threshold.
     record_sample(&r, 7, 999, now);
-    // Plenty of samples elsewhere; fallback medians across all buckets.
+    // Plenty of samples elsewhere; fallback means across all buckets.
     for lat in [10, 20, 30, 40, 50] {
       record_sample(&r, 100, lat, now);
     }
     let p = compute_probe(&r, 7, now);
-    // Fallback set: {999, 10, 20, 30, 40, 50} -> median (mid index 3) == 40.
-    assert_eq!(p.latency_us, 40);
+    // Fallback set: {999, 10, 20, 30, 40, 50} -> mean (1149 / 6) == 191.
+    assert_eq!(p.latency_us, 191);
   }
 
   #[test]
@@ -392,9 +392,9 @@ mod tests {
   }
 
   #[test]
-  fn median_two_samples_picks_upper() {
+  fn mean_two_samples_averages() {
     let mut v: SmallVec<[u32; 4]> = SmallVec::from_slice(&[10, 20]);
-    assert_eq!(median(&mut v), 20);
+    assert_eq!(mean(&mut v), 15);
   }
 
   // --- stress tests -------------------------------------------------------
