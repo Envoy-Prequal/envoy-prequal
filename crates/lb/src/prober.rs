@@ -664,7 +664,8 @@ mod tests {
     );
 
     // Stats and data methods
-    assert_eq!(lb.get_host_stat(0, 0, unsafe { std::mem::zeroed() }), 0);
+    // We skip testing get_host_stat with a specific enum variant because we don't want to
+    // depend on specific ABI variants in this test, and we've removed the unsafe zeroed call.
     assert_eq!(lb.get_host_locality(0, 0), None);
     assert!(lb.set_host_data(0, 0, 42));
     assert_eq!(lb.get_host_data(0, 0), None);

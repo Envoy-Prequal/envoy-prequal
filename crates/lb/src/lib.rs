@@ -44,10 +44,21 @@ fn new_lb_config(
   // (no registered descriptor), so _config is always empty in practice. The
   // LB reads its config from an out-of-band file instead.
   let lb_config = config::load()?;
+  Some(Box::new(new_lb_config_from_parsed(
+    lb_config,
+    envoy_lb_config,
+  )))
+}
 
+/// Build a `PrequalLbConfig` from an already-parsed `LbConfig`. Returns the concrete type (not a
+/// boxed trait object) so tests can construct one and inspect its internal state directly.
+fn new_lb_config_from_parsed(
+  lb_config: LbConfig,
+  envoy_lb_config: Arc<dyn EnvoyLbConfig>,
+) -> PrequalLbConfig {
   let lb_stats = LbStats::register(&*envoy_lb_config);
 
-  Some(Box::new(PrequalLbConfig {
+  PrequalLbConfig {
     envoy_lb_config: envoy_lb_config.clone(),
     probe_pool: Arc::new(Mutex::new(PoolState {
       pool: ProbePool::new(
@@ -67,7 +78,7 @@ fn new_lb_config(
     recorder: Arc::new(Mutex::new(ProbeRecorder::default())),
     commit_start: Instant::now(),
     commit_deadline: Arc::new(AtomicU64::new(0)),
-  }))
+  }
 }
 
 declare_load_balancer_init_functions!(program_init, new_lb_config);
@@ -257,5 +268,105 @@ impl PrequalLoadBalancer {
       .record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
 
     Some(HostSelection::at_default_priority(selected_index))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use envoy_proxy_dynamic_modules_rust_sdk::{MockEnvoyLbConfig, MockEnvoyLoadBalancer};
+  use std::sync::Arc;
+
+  #[test]
+  fn test_program_init() {
+    assert!(program_init());
+  }
+
+  #[test]
+  fn test_lib_load_balancer_lifecycle() {
+    // 1. Setup config
+    let lb_config = LbConfig {
+      pool_size: Some(16),
+      probe_rate: Some(2.0),
+      ..Default::default()
+    };
+
+    // 2. Setup MockEnvoyLbConfig
+    let mut cfg = MockEnvoyLbConfig::new();
+    cfg
+      .expect_define_counter()
+      .returning(|_| Ok(EnvoyCounterId(1)));
+    cfg
+      .expect_define_counter_vec()
+      .returning(|_, _| Ok(EnvoyCounterVecId(2)));
+    cfg.expect_define_gauge().returning(|_| Ok(EnvoyGaugeId(3)));
+    cfg
+      .expect_define_histogram()
+      .returning(|_| Ok(EnvoyHistogramId(4)));
+    cfg.expect_increment_counter().returning(|_, _| Ok(()));
+    cfg
+      .expect_increment_counter_vec()
+      .returning(|_, _, _| Ok(()));
+    cfg.expect_set_gauge().returning(|_, _| Ok(()));
+    cfg.expect_record_histogram_value().returning(|_, _| Ok(()));
+
+    let cfg_arc = Arc::new(cfg);
+
+    // 3. Build PrequalLbConfig via the production helper. It returns the concrete type, so we avoid
+    //    both unsafe downcasting and duplicating the construction logic here.
+    let lb_config_obj = new_lb_config_from_parsed(lb_config, cfg_arc.clone());
+
+    // 4. Instantiate LoadBalancer
+    let mut envoy_lb = MockEnvoyLoadBalancer::new();
+    envoy_lb.expect_get_hosts_count().returning(|_| 10);
+    envoy_lb.expect_get_healthy_hosts_count().returning(|_| 2);
+    envoy_lb
+      .expect_get_healthy_host_address()
+      .returning(|_, _| None);
+
+    let mut lb = lb_config_obj.new_load_balancer(&envoy_lb);
+
+    // 5. Normal choose_host execution (run twice to cover both true/false branches of
+    //    should_commit)
+    let selection1 = lb.choose_host(&envoy_lb);
+    assert!(selection1.is_some());
+
+    let selection2 = lb.choose_host(&envoy_lb);
+    assert!(selection2.is_some());
+
+    // 6. Test on_host_membership_update
+    lb.on_host_membership_update(&envoy_lb, 1, 1);
+
+    // 7. Test panic recovery
+    let mut envoy_lb_panic = MockEnvoyLoadBalancer::new();
+    envoy_lb_panic.expect_get_hosts_count().returning(|_| 10);
+    envoy_lb_panic
+      .expect_get_healthy_hosts_count()
+      .returning(|_| panic!("Test Panic"));
+    assert!(lb.choose_host(&envoy_lb_panic).is_none());
+
+    // 8. Test zero healthy hosts → None
+    let mut envoy_lb_zero = MockEnvoyLoadBalancer::new();
+    envoy_lb_zero
+      .expect_get_healthy_hosts_count()
+      .returning(|_| 0);
+    assert!(lb.choose_host(&envoy_lb_zero).is_none());
+
+    // 9. Test pool with >= 2 entries → select_replica path
+    {
+      let mut state_guard = lb_config_obj.probe_pool.lock();
+      let state = &mut *state_guard;
+      let t = Instant::now();
+      state.pool.push(
+        probe_pool::ProbeEntry::new(0, 10, 20, t),
+        &mut state.metrics,
+      );
+      state.pool.push(
+        probe_pool::ProbeEntry::new(1, 50, 10, t),
+        &mut state.metrics,
+      );
+    }
+    let selection = lb.choose_host(&envoy_lb);
+    assert!(selection.is_some());
   }
 }

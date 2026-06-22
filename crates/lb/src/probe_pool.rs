@@ -855,4 +855,27 @@ mod tests {
       vec![0]
     );
   }
+
+  #[test]
+  fn test_refresh_b_reuse_normal_path() {
+    let mut p = pool(10, 1.0, 0.0); // pool_size = 10, r_remove = 0.0, reuse_delta = 0.0
+    // denominator = (1 - 10/100) * 1.0 - 0.0 = 0.9; b_reuse = (1 + 0.0) / 0.9 ≈ 1.111
+    p.refresh_b_reuse(100, 1.0);
+    assert!(p.b_reuse < f32::MAX); // not clamped to the infinite-denominator ceiling
+    assert!(p.b_reuse > 1.0); // computed value, above the floor clamp
+    assert!((p.b_reuse - 1.0 / 0.9).abs() < 1e-5);
+  }
+
+  #[test]
+  fn test_push_lower_bound_received_at() {
+    let mut rec = MockPoolRecorder::new();
+    let mut p = pool(4, 1.0, 0.0);
+    let t = Instant::now();
+    p.push(ProbeEntry::new(0, 10, 20, t), &mut rec);
+    p.push(
+      ProbeEntry::new(1, 20, 30, t - Duration::from_secs(10)),
+      &mut rec,
+    );
+    assert_eq!(p.lower_bound_received_at, t - Duration::from_secs(10));
+  }
 }

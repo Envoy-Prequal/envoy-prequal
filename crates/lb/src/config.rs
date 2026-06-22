@@ -144,7 +144,12 @@ pub fn load() -> Option<PrequalLbConfig> {
     .map(PathBuf::from)
     .unwrap_or_else(|| PathBuf::from("/etc/envoy/prequal.json"));
 
-  let config = load_from(&path);
+  load_path(&path)
+}
+
+/// Load the prequal config from a specific path.
+pub fn load_path(path: &Path) -> Option<PrequalLbConfig> {
+  let config = load_from(path);
   match config.validate() {
     Ok(()) => Some(config),
     Err(errs) => {
@@ -278,5 +283,75 @@ mod tests {
       ..Default::default()
     };
     assert!(config.validate().is_err());
+  }
+
+  #[test]
+  fn validate_other_invalid_fields_rejected() {
+    // max_age_ms cannot be zero
+    assert!(
+      PrequalLbConfig {
+        max_age_ms: Some(0),
+        ..Default::default()
+      }
+      .validate()
+      .is_err()
+    );
+    // rif_distribution_window cannot be zero
+    assert!(
+      PrequalLbConfig {
+        rif_distribution_window: Some(0),
+        ..Default::default()
+      }
+      .validate()
+      .is_err()
+    );
+    // r_remove < 0.0 or not finite
+    assert!(
+      PrequalLbConfig {
+        r_remove: Some(-0.1),
+        ..Default::default()
+      }
+      .validate()
+      .is_err()
+    );
+    assert!(
+      PrequalLbConfig {
+        r_remove: Some(f32::NAN),
+        ..Default::default()
+      }
+      .validate()
+      .is_err()
+    );
+    // reuse_delta < -1.0 or not finite
+    assert!(
+      PrequalLbConfig {
+        reuse_delta: Some(-1.5),
+        ..Default::default()
+      }
+      .validate()
+      .is_err()
+    );
+    assert!(
+      PrequalLbConfig {
+        reuse_delta: Some(f32::NAN),
+        ..Default::default()
+      }
+      .validate()
+      .is_err()
+    );
+  }
+
+  #[test]
+  fn test_load_function() {
+    // Valid config path
+    let p = write_tmp("load_valid", r#"{"pool_size":20}"#);
+    let c = load_path(&p).unwrap();
+    assert_eq!(c.effective_pool_size(), 20);
+    let _ = fs::remove_file(&p);
+
+    // Invalid config → None
+    let p = write_tmp("load_invalid", r#"{"pool_size":0}"#);
+    assert!(load_path(&p).is_none());
+    let _ = fs::remove_file(&p);
   }
 }
