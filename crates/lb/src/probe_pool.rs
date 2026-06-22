@@ -1,6 +1,5 @@
 use crate::metrics::{PoolRecorder, Recorder};
 use envoy_proxy_dynamic_modules_rust_sdk::envoy_log_warn;
-use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 /// An entry in the probe pool, constructed from the result of a probe to a replica, and
@@ -60,7 +59,6 @@ enum EvictionRule {
 ///   pool
 ///
 /// Destructor never panics
-#[derive(Clone)]
 pub struct ProbePool {
   entries: Vec<ProbeEntry>,
   max_size: usize,
@@ -74,65 +72,12 @@ pub struct ProbePool {
   lower_bound_received_at: Instant,
 }
 
-/// The probe pool together with its metrics.
-/// Uses RefCell for interior mutability to allow splitting pool and metrics borrows.
-#[derive(Clone)]
+/// The probe pool together with its metrics, behind one mutex: pool-side
+/// metrics are recorded while the pool lock is already held, so they need no
+/// lock of their own.
 pub struct PoolState {
-  pub pool: RefCell<ProbePool>,
-  pub metrics: RefCell<Recorder>,
-  last_sync_time: Instant,
-}
-
-impl PoolState {
-  /// Create a new PoolState with current timestamp
-  pub fn new(pool: ProbePool, metrics: Recorder) -> Self {
-    Self {
-      pool: RefCell::new(pool),
-      metrics: RefCell::new(metrics),
-      last_sync_time: Instant::now(),
-    }
-  }
-
-  /// Synchronize this pool with another pool's recent entries
-  /// Returns true if any entries were synchronized
-  pub fn sync_with(&mut self, other: &PoolState, sync_window: Duration) -> bool {
-    let sync_cutoff = Instant::now() - sync_window;
-    let mut synced_any = false;
-
-    let other_pool = other.pool.borrow();
-    for entry in &other_pool.entries {
-      // Only sync entries that are newer than our last sync and within the window
-      if entry.received_at > self.last_sync_time && entry.received_at >= sync_cutoff {
-        // Check if we already have an entry for this replica
-        let pool = self.pool.borrow();
-        if !pool.entries.iter().any(|e| e.replica_idx == entry.replica_idx) {
-          // Push a copy of the entry to our pool
-          let mut pool = self.pool.borrow_mut();
-          let mut metrics = self.metrics.borrow_mut();
-          pool.push(entry.clone(), &mut *metrics);
-          synced_any = true;
-        }
-      }
-    }
-
-    if synced_any {
-      self.last_sync_time = Instant::now();
-    }
-
-    synced_any
-  }
-
-  /// Get entries that would be useful for synchronization with other pools
-  pub fn get_sync_candidates(&self, sync_window: Duration) -> Vec<ProbeEntry> {
-    let sync_cutoff = Instant::now() - sync_window;
-    let pool = self.pool.borrow();
-    pool
-      .entries
-      .iter()
-      .filter(|entry| entry.received_at >= sync_cutoff)
-      .cloned()
-      .collect()
-  }
+  pub pool: ProbePool,
+  pub metrics: Recorder,
 }
 
 impl ProbePool {

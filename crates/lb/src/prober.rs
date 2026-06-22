@@ -6,9 +6,19 @@ use parking_lot::Mutex;
 use prequal_common::ProbePayload;
 use rand::rngs::ThreadRng;
 use rand::seq::index::sample;
-use reqwest::blocking::Client;
+use reqwest::Client;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
+use tokio::runtime::Runtime;
+use tokio::task::JoinSet;
+
+static PROBER_RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
+  tokio::runtime::Builder::new_multi_thread()
+    .worker_threads(2)
+    .enable_all()
+    .build()
+    .unwrap()
+});
 
 static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
   Client::builder()
@@ -21,6 +31,7 @@ static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
 pub struct Prober {
   probe_rate: f64,
   probe_rate_remainder: f64,
+  probe_pool: Arc<Mutex<PoolState>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   recorder: Arc<Mutex<ProbeRecorder>>,
 }
@@ -28,21 +39,23 @@ pub struct Prober {
 impl Prober {
   pub fn new(
     probe_rate: f64,
+    probe_pool: Arc<Mutex<PoolState>>,
     rif_distribution: Arc<Mutex<RifDistribution>>,
     recorder: Arc<Mutex<ProbeRecorder>>,
   ) -> Self {
     Prober {
       probe_rate,
       probe_rate_remainder: 0.0,
+      probe_pool,
       rif_distribution,
       recorder,
     }
   }
 
-  fn send_probe(replica: &Replica) -> Result<ProbeResult, ProbeError> {
+  async fn send_probe(replica: &Replica) -> Result<ProbeResult, ProbeError> {
     let t0 = Instant::now();
     let url = format!("http://{}/probe", replica.address);
-    let response = HTTP_CLIENT.get(&url).send()?.error_for_status()?;
+    let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
 
     let headers = response.headers();
     let get_from_header = |header_key: &str| headers.get(header_key).and_then(|v| v.to_str().ok());
@@ -63,13 +76,14 @@ impl Prober {
     })
   }
 
-  /// Sends probes to replicas synchronously on the current thread
-  pub fn send_probes(&mut self, envoy_lb: &dyn EnvoyLoadBalancer, healthy_host_count: usize, probe_pool: &mut PoolState) {
+  /// Uses a separate thread to send probes to replicas
+  pub fn send_probes(&mut self, envoy_lb: &dyn EnvoyLoadBalancer, healthy_host_count: usize) {
+    let handle = PROBER_RUNTIME.handle();
     let probe_amount = self.next_probe_count();
 
     // if a replica returns None as the ip it's filtered out here, so the amount of probes sent
     // might be lower than the computed probe amount.
-    let replica_ips = Self::pick_replicas_to_probe(probe_amount, healthy_host_count, None, None)
+    let replica_ips = Self::pick_replicas_to_probe(probe_amount, healthy_host_count)
       .iter()
       .filter_map(|index| {
         let address = envoy_lb.get_healthy_host_address(0, *index)?;
@@ -81,7 +95,12 @@ impl Prober {
       })
       .collect::<Vec<Replica>>();
 
-    Self::send_probes_and_update_pool(replica_ips, probe_pool, &self.rif_distribution, &self.recorder);
+    let probe_pool = self.probe_pool.clone();
+    let rif_distribution = self.rif_distribution.clone();
+    let recorder = self.recorder.clone();
+    handle.spawn(async move {
+      Self::send_probes_and_update_pool(replica_ips, probe_pool, rif_distribution, recorder).await;
+    });
   }
 
   // compute the number of probes to send based on the probe rate and the remainder from the
@@ -93,55 +112,41 @@ impl Prober {
     floor as usize
   }
 
-  /// Pick replicas to probe, optionally considering thread distribution
-  fn pick_replicas_to_probe(
-    probe_amount: usize,
-    healthy_host_count: usize,
-    thread_id: Option<usize>,
-    total_threads: Option<usize>,
-  ) -> Vec<usize> {
+  fn pick_replicas_to_probe(probe_amount: usize, healthy_host_count: usize) -> Vec<usize> {
     let mut rng = ThreadRng::default();
 
-
-
-    if let (Some(tid), Some(total)) = (thread_id, total_threads) {
-      // Distribute probes across threads using round-robin
-      let mut indices = Vec::with_capacity(probe_amount.min(healthy_host_count));
-      let mut start = tid;
-      let mut count = 0;
-
-      while count < probe_amount && indices.len() < healthy_host_count {
-        if start >= healthy_host_count {
-          start = 0;
-        }
-        if !indices.contains(&start) {
-          indices.push(start);
-          count += 1;
-        }
-        start = (start + total) % healthy_host_count;
-      }
-      indices
-    } else {
-      // Fallback to random sampling if no thread info
-      sample(
-        &mut rng,
-        healthy_host_count,
-        probe_amount.min(healthy_host_count),
-      )
-      .into_vec()
-    }
+    let distinct_indices = sample(
+      &mut rng,
+      healthy_host_count,
+      probe_amount.min(healthy_host_count),
+    );
+    distinct_indices.into_vec()
   }
 
-  fn send_probes_and_update_pool(
+  async fn send_probes_and_update_pool(
     replicas: Vec<Replica>,
-    probe_pool: &mut PoolState,
-    rif_distribution: &Mutex<RifDistribution>,
-    recorder: &Mutex<ProbeRecorder>,
+    probe_pool: Arc<Mutex<PoolState>>,
+    rif_distribution: Arc<Mutex<RifDistribution>>,
+    recorder: Arc<Mutex<ProbeRecorder>>,
   ) {
+    // Carry `Replica` with the result so a failure can be attributed to its
+    // backend (reqwest::Error does not reliably hold the address).
+    let mut probes = JoinSet::<(Replica, Result<ProbeResult, ProbeError>)>::new();
+
     for replica in replicas {
       recorder.lock().record_probe_sent(replica.index as u32);
 
-      match Self::send_probe(&replica) {
+      probes.spawn(async move {
+        let result = Self::send_probe(&replica).await;
+        (replica, result)
+      });
+    }
+
+    while let Some(joined) = probes.join_next().await {
+      let Ok((replica, result)) = joined else {
+        continue;
+      };
+      match result {
         Ok(probe_result) => {
           let entry = ProbeEntry::new(
             replica.index as u32,
@@ -151,7 +156,12 @@ impl Prober {
           );
 
           rif_distribution.lock().push(probe_result.rif as u32);
-          probe_pool.pool.borrow_mut().push(entry, &mut *probe_pool.metrics.borrow_mut());
+
+          {
+            let mut pool = probe_pool.lock();
+            let st = &mut *pool;
+            st.pool.push(entry, &mut st.metrics);
+          }
           recorder
             .lock()
             .record_probe_ok(replica.index as u32, probe_result.rtt_us);
@@ -204,14 +214,14 @@ mod tests {
   use std::collections::HashSet;
 
   type TestDeps = (
-    PoolState,
+    Arc<Mutex<PoolState>>,
     Arc<Mutex<RifDistribution>>,
     Arc<Mutex<ProbeRecorder>>,
   );
 
   type ProberSetup = (
     Prober,
-    PoolState,
+    Arc<Mutex<PoolState>>,
     Arc<Mutex<RifDistribution>>,
     Arc<Mutex<ProbeRecorder>>,
   );
@@ -219,10 +229,10 @@ mod tests {
   // Helper to create standard test dependencies
   fn setup_prober_deps() -> TestDeps {
     (
-      PoolState::new(
-        ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
-        Recorder::new(),
-      ),
+      Arc::new(Mutex::new(PoolState {
+        pool: ProbePool::new(10, Duration::from_secs(60), 0.5, 0.5),
+        metrics: Recorder::new(),
+      })),
       Arc::new(Mutex::new(RifDistribution::new(10, 0.5))),
       Arc::new(Mutex::new(ProbeRecorder::default())),
     )
@@ -230,22 +240,37 @@ mod tests {
 
   fn setup_prober(rate: f64) -> ProberSetup {
     let (pool, rif, rec) = setup_prober_deps();
-    let prober = Prober::new(rate, rif.clone(), rec.clone());
+    let prober = Prober::new(rate, pool.clone(), rif.clone(), rec.clone());
     (prober, pool, rif, rec)
   }
 
-  fn start_sync_mock_server(response: String) -> std::net::SocketAddr {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread;
-    
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+  // Helper to poll a condition with timeout
+  async fn wait_for_condition<F>(mut condition: F, timeout_iterations: usize) -> bool
+  where
+    F: FnMut() -> bool,
+  {
+    for _ in 0 .. timeout_iterations {
+      if condition() {
+        return true;
+      }
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+  }
+
+  async fn respond_with(mut socket: tokio::net::TcpStream, response: &str) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf = [0; 1024];
+    let _ = socket.read(&mut buf).await;
+    let _ = socket.write_all(response.as_bytes()).await;
+  }
+
+  async fn start_mock_server(response: String) -> std::net::SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    thread::spawn(move || {
-      if let Ok((mut stream, _)) = listener.accept() {
-        let mut buf = [0; 1024];
-        let _ = stream.read(&mut buf);
-        let _ = stream.write_all(response.as_bytes());
+    tokio::spawn(async move {
+      if let Ok((socket, _)) = listener.accept().await {
+        respond_with(socket, &response).await;
       }
     });
     addr
@@ -253,103 +278,113 @@ mod tests {
 
   #[test]
   fn test_prober_state_initialization() {
-    let (_probe_pool, rif_distribution, _recorder) = setup_prober_deps();
+    let (probe_pool, rif_distribution, _recorder) = setup_prober_deps();
     let prober = Prober::new(
       1.0,
+      probe_pool.clone(),
       rif_distribution.clone(),
       Arc::new(Mutex::new(ProbeRecorder::default())),
     );
     assert_eq!(prober.probe_rate_remainder, 0.0);
     assert_eq!(prober.probe_rate, 1.0);
+    assert!(Arc::ptr_eq(&probe_pool, &prober.probe_pool));
     assert!(Arc::ptr_eq(&rif_distribution, &prober.rif_distribution));
   }
 
-  #[test]
-  fn test_send_probes_full_loop_success() {
+  #[tokio::test]
+  async fn test_send_probes_full_loop_success() {
     let response = format!(
       "HTTP/1.1 200 OK\r\n{}: 5\r\n{}: 100\r\nContent-Length: 0\r\n\r\n",
       prequal_common::HEADER_RIF,
       prequal_common::HEADER_LATENCY_US
     );
-    let addr = start_sync_mock_server(response);
-    let (mut prober, mut pool, rif, recorder) = setup_prober(1.0);
+    let addr = start_mock_server(response).await;
+    let (mut prober, pool, rif, recorder) = setup_prober(1.0);
 
     prober.send_probes(
       &MockEnvoyLoadBalancer {
         hosts: vec![Some(addr.to_string())],
       },
       1,
-      &mut pool,
     );
 
-    // Give the mock server thread time to process
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(recorder.lock().ok.first().cloned().unwrap_or(0) > 0);
+    assert!(wait_for_condition(|| recorder.lock().ok.first().cloned().unwrap_or(0) > 0, 100).await);
     assert_eq!(rif.lock().get_rif_threshold(), 5);
-    // With thread-local pools, the prober's pool IS updated by the sync call
-    assert!(!pool.pool.borrow().is_empty());
+    assert_eq!(pool.lock().pool.len(), 1);
   }
 
-  #[test]
-  fn test_send_probes_http_error() {
+  #[tokio::test]
+  async fn test_send_probes_http_error() {
     let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n".to_string();
-    let addr = start_sync_mock_server(response);
-    let (mut prober, mut pool, _, recorder) = setup_prober(1.0);
+    let addr = start_mock_server(response).await;
+    let (mut prober, _, _, recorder) = setup_prober(1.0);
 
     prober.send_probes(
       &MockEnvoyLoadBalancer {
         hosts: vec![Some(addr.to_string())],
       },
       1,
-      &mut pool,
     );
 
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(recorder.lock().failed.first().cloned().unwrap_or(0) > 0);
+    assert!(
+      wait_for_condition(
+        || recorder.lock().failed.first().cloned().unwrap_or(0) > 0,
+        100
+      )
+      .await
+    );
   }
 
-  #[test]
-  fn test_send_probes_timeout() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+  #[tokio::test]
+  async fn test_send_probes_timeout() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    std::thread::spawn(move || {
-      if let Ok((_socket, _)) = listener.accept() {
-        std::thread::sleep(Duration::from_millis(50));
+    tokio::spawn(async move {
+      if let Ok((_socket, _)) = listener.accept().await {
+        tokio::time::sleep(Duration::from_millis(10)).await;
       }
     });
 
-    let (mut prober, mut pool, _, recorder) = setup_prober(1.0);
+    let (mut prober, _, _, recorder) = setup_prober(1.0);
     prober.send_probes(
       &MockEnvoyLoadBalancer {
         hosts: vec![Some(addr.to_string())],
       },
       1,
-      &mut pool,
     );
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(recorder.lock().timeout.first().cloned().unwrap_or(0) > 0);
+    assert!(
+      wait_for_condition(
+        || recorder.lock().timeout.first().cloned().unwrap_or(0) > 0,
+        100
+      )
+      .await
+    );
   }
 
-  #[test]
-  fn test_send_probes_bad_payload() {
-    let addr = start_sync_mock_server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string());
-    let (mut prober, mut pool, _, recorder) = setup_prober(1.0);
+  #[tokio::test]
+  async fn test_send_probes_bad_payload() {
+    let addr = start_mock_server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string()).await;
+    let (mut prober, _, _, recorder) = setup_prober(1.0);
 
     prober.send_probes(
       &MockEnvoyLoadBalancer {
         hosts: vec![Some(addr.to_string())],
       },
       1,
-      &mut pool,
     );
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(recorder.lock().failed.first().cloned().unwrap_or(0) > 0);
+    assert!(
+      wait_for_condition(
+        || recorder.lock().failed.first().cloned().unwrap_or(0) > 0,
+        100
+      )
+      .await
+    );
   }
 
   #[test]
   fn test_pick_replicas_to_probe_within_bounds() {
     let (healthy_count, amount) = (10, 3);
-    let replicas = Prober::pick_replicas_to_probe(amount, healthy_count, None, None);
+    let replicas = Prober::pick_replicas_to_probe(amount, healthy_count);
 
     assert_eq!(replicas.len(), amount);
     assert_eq!(
@@ -364,7 +399,7 @@ mod tests {
   #[test]
   fn test_pick_replicas_to_probe_exceeds_bounds() {
     let (healthy_count, amount) = (5, 10);
-    let replicas = Prober::pick_replicas_to_probe(amount, healthy_count, None, None);
+    let replicas = Prober::pick_replicas_to_probe(amount, healthy_count);
 
     assert_eq!(replicas.len(), healthy_count);
     assert_eq!(
@@ -375,61 +410,24 @@ mod tests {
 
   #[test]
   fn test_pick_replicas_to_probe_zero_amount() {
-    let indices = Prober::pick_replicas_to_probe(0, 10, None, None);
+    let indices = Prober::pick_replicas_to_probe(0, 10);
     assert!(indices.is_empty());
   }
 
   #[test]
   fn test_pick_replicas_to_probe_zero_healthy() {
-    let indices = Prober::pick_replicas_to_probe(5, 0, None, None);
+    let indices = Prober::pick_replicas_to_probe(5, 0);
     assert!(indices.is_empty());
   }
 
   #[test]
-  fn test_pick_replicas_to_probe_thread_distribution() {
-    // Test that thread distribution works correctly
-    let healthy_count = 10;
-    let probe_amount = 5;
-    let total_threads = 4;
-
-    // Test each thread gets different replicas
-    let mut all_indices = Vec::new();
-    for thread_id in 0 .. total_threads {
-      let indices = Prober::pick_replicas_to_probe(
-        probe_amount,
-        healthy_count,
-        Some(thread_id),
-        Some(total_threads),
-      );
-      all_indices.extend(indices);
-    }
-
-    // Should have good coverage of all replicas
-    let unique_replicas: std::collections::HashSet<_> = all_indices.into_iter().collect();
-    assert!(
-      unique_replicas.len() >= 5,
-      "Should cover at least 5 different replicas"
-    );
-
-    // Test that the distribution is deterministic for the same thread ID
-    let first_try =
-      Prober::pick_replicas_to_probe(probe_amount, healthy_count, Some(0), Some(total_threads));
-    let second_try =
-      Prober::pick_replicas_to_probe(probe_amount, healthy_count, Some(0), Some(total_threads));
-    assert_eq!(
-      first_try, second_try,
-      "Same thread ID should produce same results"
-    );
-  }
-
-  #[test]
   fn test_send_probes_skips_none_addresses() {
-    let (mut prober, mut pool, _, recorder) = setup_prober(10.0);
+    let (mut prober, _, _, recorder) = setup_prober(10.0);
     let lb = MockEnvoyLoadBalancer {
       hosts: vec![None; 10],
     };
 
-    prober.send_probes(&lb, 10, &mut pool);
+    prober.send_probes(&lb, 10);
     std::thread::sleep(Duration::from_millis(10));
 
     let sent_count = recorder.lock().sent.iter().sum::<u64>();
@@ -620,7 +618,7 @@ mod tests {
 
   #[test]
   fn test_send_probes_dispatches_correct_amount() {
-    let (mut prober, mut pool, _, recorder) = setup_prober(2.0);
+    let (mut prober, _, _, recorder) = setup_prober(2.0);
     let lb = MockEnvoyLoadBalancer {
       hosts: vec![
         Some("1.1.1.1:80".to_string()),
@@ -629,7 +627,7 @@ mod tests {
       ],
     };
 
-    prober.send_probes(&lb, 3, &mut pool);
+    prober.send_probes(&lb, 3);
     let sent_count = recorder.lock().sent.iter().sum::<u64>();
     assert!(sent_count <= 2);
   }
