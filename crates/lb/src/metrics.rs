@@ -1,5 +1,7 @@
 use crate::probe_pool::HclClassification;
+#[cfg(feature = "observability")]
 use envoy_proxy_dynamic_modules_rust_sdk::abi::envoy_dynamic_module_type_metrics_result;
+#[cfg(feature = "observability")]
 use envoy_proxy_dynamic_modules_rust_sdk::{
   EnvoyCounterId,
   EnvoyCounterVecId,
@@ -10,9 +12,11 @@ use envoy_proxy_dynamic_modules_rust_sdk::{
   EnvoyLoadBalancer,
   envoy_log_warn,
 };
+#[cfg(feature = "observability")]
 use std::sync::Arc;
 
 /// Stats tracking the probe round-trip lifecycle.
+#[cfg(feature = "observability")]
 pub struct ProbeStats {
   pub sent: EnvoyCounterVecId,
   pub ok: EnvoyCounterVecId,
@@ -22,6 +26,7 @@ pub struct ProbeStats {
 }
 
 /// Stats tracking each `choose_host` decision.
+#[cfg(feature = "observability")]
 pub struct SelectStats {
   pub selected: EnvoyCounterVecId,
   pub hcl: EnvoyCounterId,
@@ -32,6 +37,7 @@ pub struct SelectStats {
 }
 
 /// Counters tracking each kind of probe-pool eviction.
+#[cfg(feature = "observability")]
 pub struct EvictStats {
   pub oldest: EnvoyCounterId,
   pub oldest_age: EnvoyGaugeId,
@@ -44,6 +50,7 @@ pub struct EvictStats {
 }
 
 /// Gauges describing current pool state.
+#[cfg(feature = "observability")]
 pub struct PoolStats {
   pub size: EnvoyGaugeId,
   pub size_hot: EnvoyGaugeId,
@@ -54,11 +61,13 @@ pub struct PoolStats {
 /// Static label-only info gauges describing the active configuration. Lets
 /// dashboards read tunables (e.g. derive the `q_rif` quantile a panel must
 /// compare against) instead of hardcoding them and silently drifting.
+#[cfg(feature = "observability")]
 pub struct ConfigStats {
   pub q_rif: EnvoyGaugeVecId,
 }
 
 /// Envoy stat handles for the Prequal LB, all namespaced `prequal_lb_*`.
+#[cfg(feature = "observability")]
 pub struct LbStats {
   pub recovered_panics: EnvoyCounterId, // Can be refactored later to be part of something
   pub probe: ProbeStats,
@@ -68,6 +77,7 @@ pub struct LbStats {
   pub config: ConfigStats,
 }
 
+#[cfg(feature = "observability")]
 impl LbStats {
   pub fn register(envoy_config: &dyn EnvoyLbConfig) -> Option<Arc<Self>> {
     // Nice shorthand functions, resolves Result to Option so we can use ? later
@@ -158,6 +168,7 @@ pub trait PoolRecorder {
   fn record_size(&mut self, pool_size: usize);
 }
 
+#[cfg(feature = "observability")]
 fn handle_metric_result(
   result: Result<(), envoy_dynamic_module_type_metrics_result>,
   metric_id: usize,
@@ -183,6 +194,7 @@ fn handle_metric_result(
   }
 }
 
+#[cfg(feature = "observability")]
 fn inc(envoy_lb_config: &dyn EnvoyLbConfig, counter: EnvoyCounterId, n: &mut u64) {
   let result = envoy_lb_config.increment_counter(counter, *n);
   if handle_metric_result(result, counter.0, "counter") {
@@ -190,6 +202,7 @@ fn inc(envoy_lb_config: &dyn EnvoyLbConfig, counter: EnvoyCounterId, n: &mut u64
   }
 }
 
+#[cfg(feature = "observability")]
 fn inc_vec(
   envoy_lb_config: &dyn EnvoyLbConfig,
   counter: EnvoyCounterVecId,
@@ -202,11 +215,13 @@ fn inc_vec(
   }
 }
 
+#[cfg(feature = "observability")]
 fn gauge(envoy_lb_config: &dyn EnvoyLbConfig, gauge: EnvoyGaugeId, v: u64) {
   let result = envoy_lb_config.set_gauge(gauge, v);
   handle_metric_result(result, gauge.0, "gauge");
 }
 
+#[cfg(feature = "observability")]
 fn hist(envoy_lb_config: &dyn EnvoyLbConfig, hist: EnvoyHistogramId, samples: &mut Vec<u64>) {
   samples.retain(|sample| {
     let result = envoy_lb_config.record_histogram_value(hist, *sample);
@@ -214,6 +229,7 @@ fn hist(envoy_lb_config: &dyn EnvoyLbConfig, hist: EnvoyHistogramId, samples: &m
   });
 }
 
+#[cfg(feature = "observability")]
 #[derive(Default)]
 pub struct Recorder {
   recovered_panics: u64,
@@ -245,6 +261,7 @@ pub struct Recorder {
 
 /// Probe-lifecycle metrics — the prober's recorder. Written on the prober's
 /// tokio threads under its own mutex; flushed to the ABI at commit.
+#[cfg(feature = "observability")]
 #[derive(Default)]
 pub struct ProbeRecorder {
   pub sent: Vec<u64>,    // Indexed by replica idx
@@ -254,6 +271,7 @@ pub struct ProbeRecorder {
   pub rtt_us: Vec<u64>,  // Queue of recent rtt's
 }
 
+#[cfg(feature = "observability")]
 impl PoolRecorder for Recorder {
   fn record_hcl_selection(&mut self, selected: u32, hcl_classification: HclClassification) {
     self.hcl += 1;
@@ -305,6 +323,7 @@ impl PoolRecorder for Recorder {
   }
 }
 
+#[cfg(feature = "observability")]
 impl ProbeRecorder {
   fn resize_for_replica_count(&mut self, size: usize) {
     self.sent.resize(size, 0);
@@ -343,6 +362,7 @@ impl ProbeRecorder {
   }
 }
 
+#[cfg(feature = "observability")]
 impl Recorder {
   pub fn new() -> Self {
     Self {
@@ -459,7 +479,7 @@ impl Recorder {
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "observability"))]
 mod tests {
   use super::*;
   use envoy_proxy_dynamic_modules_rust_sdk::{MockEnvoyLbConfig, MockEnvoyLoadBalancer, abi};
@@ -1002,3 +1022,52 @@ mod tests {
     assert_eq!(probe_recorder.rtt_us, vec![120]);
   }
 }
+
+/// Zero-cost stand-ins used when the `observability` feature is disabled. They
+/// keep the recorder-threading signatures in `probe_pool`/`prober`/`lib`
+/// identical to the instrumented build, so load-balancing decisions are byte
+/// for byte the same while every metric call inlines away to nothing.
+#[cfg(not(feature = "observability"))]
+#[allow(dead_code)]
+mod noop {
+  use super::PoolRecorder;
+  use crate::probe_pool::HclClassification;
+
+  #[derive(Default)]
+  pub struct Recorder;
+
+  impl Recorder {
+    pub fn new() -> Self {
+      Recorder
+    }
+    pub fn record_recovery_from_panic(&mut self) {}
+    pub fn record_random_fallback(&mut self, _selected: u32) {}
+    pub fn record_choose_host_latency(&mut self, _choose_host_latency_us: u64) {}
+    pub fn resize_for_replica_count(&mut self, _size: usize) {}
+  }
+
+  impl PoolRecorder for Recorder {
+    fn record_hcl_selection(&mut self, _selected: u32, _hcl_classification: HclClassification) {}
+    fn record_oldest_eviction(&mut self, _oldest_age: u64) {}
+    fn record_worst_eviction(&mut self, _hcl_classification: HclClassification) {}
+    fn record_expired_eviction(&mut self, _count: u64) {}
+    fn record_used_eviction(&mut self) {}
+    fn record_replica_removal_eviction(&mut self) {}
+    fn record_partition(&mut self, _pool_size: usize, _boundary_index: usize, _rif_threshold: u32) {
+    }
+    fn record_size(&mut self, _pool_size: usize) {}
+  }
+
+  #[derive(Default)]
+  pub struct ProbeRecorder;
+
+  impl ProbeRecorder {
+    pub fn record_probe_sent(&mut self, _replica: u32) {}
+    pub fn record_probe_ok(&mut self, _replica: u32, _rtt_us: u64) {}
+    pub fn record_probe_failed(&mut self, _replica: u32) {}
+    pub fn record_probe_timeout(&mut self, _replica: u32) {}
+  }
+}
+
+#[cfg(not(feature = "observability"))]
+pub use noop::*;

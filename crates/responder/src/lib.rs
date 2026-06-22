@@ -17,47 +17,62 @@ fn program_init() -> bool {
 /// - `prequal_responder_probes`: counter of probe requests handled
 /// - `prequal_responder_samples`: counter of data requests that completed
 /// - `prequal_responder_probe_handle_us`: histogram of probe handler latency
+#[cfg_attr(not(feature = "observability"), allow(unused_variables))]
 fn new_http_filter_config_fn<EC: EnvoyHttpFilterConfig, EHF: EnvoyHttpFilter>(
   envoy_filter_config: &mut EC,
   _name: &str,
   _config: &[u8],
 ) -> Option<Box<dyn HttpFilterConfig<EHF>>> {
-  let rif = envoy_filter_config
-    .define_gauge("prequal_responder_rif")
-    .ok()?;
-  let probes = envoy_filter_config
-    .define_counter("prequal_responder_probes")
-    .ok()?;
-  let samples = envoy_filter_config
-    .define_counter("prequal_responder_samples")
-    .ok()?;
-  let probe_handle_us = envoy_filter_config
-    .define_histogram("prequal_responder_probe_handle_us")
-    .ok()?;
-  Some(Box::new(ResponderFilterConfig {
-    rif,
-    probes,
-    samples,
-    probe_handle_us,
-  }))
+  #[cfg(feature = "observability")]
+  let config = {
+    let rif = envoy_filter_config
+      .define_gauge("prequal_responder_rif")
+      .ok()?;
+    let probes = envoy_filter_config
+      .define_counter("prequal_responder_probes")
+      .ok()?;
+    let samples = envoy_filter_config
+      .define_counter("prequal_responder_samples")
+      .ok()?;
+    let probe_handle_us = envoy_filter_config
+      .define_histogram("prequal_responder_probe_handle_us")
+      .ok()?;
+    ResponderFilterConfig {
+      rif,
+      probes,
+      samples,
+      probe_handle_us,
+    }
+  };
+  #[cfg(not(feature = "observability"))]
+  let config = ResponderFilterConfig {};
+  Some(Box::new(config))
 }
 
 declare_init_functions!(program_init, new_http_filter_config_fn);
 
 /// Shared, per-filter-chain config holding Envoy stat handles.
 struct ResponderFilterConfig {
+  #[cfg(feature = "observability")]
   rif: EnvoyGaugeId,
+  #[cfg(feature = "observability")]
   probes: EnvoyCounterId,
+  #[cfg(feature = "observability")]
   samples: EnvoyCounterId,
+  #[cfg(feature = "observability")]
   probe_handle_us: EnvoyHistogramId,
 }
 
 impl<EHF: EnvoyHttpFilter> HttpFilterConfig<EHF> for ResponderFilterConfig {
   fn new_http_filter(&self, _envoy: &mut EHF) -> Box<dyn HttpFilter<EHF>> {
     Box::new(ResponderFilter {
+      #[cfg(feature = "observability")]
       rif: self.rif,
+      #[cfg(feature = "observability")]
       probes: self.probes,
+      #[cfg(feature = "observability")]
       samples: self.samples,
+      #[cfg(feature = "observability")]
       probe_handle_us: self.probe_handle_us,
       started: None,
       arrival_rif: 0,
@@ -74,9 +89,13 @@ impl<EHF: EnvoyHttpFilter> HttpFilterConfig<EHF> for ResponderFilterConfig {
 /// `is_probe` gates `on_stream_complete` so probe traffic is never counted as
 /// a data sample.
 struct ResponderFilter {
+  #[cfg(feature = "observability")]
   rif: EnvoyGaugeId,
+  #[cfg(feature = "observability")]
   probes: EnvoyCounterId,
+  #[cfg(feature = "observability")]
   samples: EnvoyCounterId,
+  #[cfg(feature = "observability")]
   probe_handle_us: EnvoyHistogramId,
   started: Option<Instant>,
   arrival_rif: u32,
@@ -116,6 +135,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
     if !is_probe {
       self.started = Some(Instant::now());
       self.arrival_rif = state::on_job_arrival();
+      #[cfg(feature = "observability")]
       let _ = envoy_filter.set_gauge(self.rif, state::current_rif() as u64);
       return abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue;
     }
@@ -136,6 +156,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
       return abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::StopIteration;
     }
 
+    #[cfg(feature = "observability")]
     let t0 = Instant::now();
     let payload = state::probe_response();
     let [(rif_name, rif_val), (lat_name, lat_val)] = payload.to_header_pairs();
@@ -151,10 +172,13 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
       None,
     );
 
-    let handle_us = t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
-    let _ = envoy_filter.record_histogram_value(self.probe_handle_us, handle_us);
-    let _ = envoy_filter.increment_counter(self.probes, 1);
-    let _ = envoy_filter.set_gauge(self.rif, state::current_rif() as u64);
+    #[cfg(feature = "observability")]
+    {
+      let handle_us = t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
+      let _ = envoy_filter.record_histogram_value(self.probe_handle_us, handle_us);
+      let _ = envoy_filter.increment_counter(self.probes, 1);
+      let _ = envoy_filter.set_gauge(self.rif, state::current_rif() as u64);
+    }
 
     abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::StopIteration
   }
@@ -164,13 +188,16 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
   /// For data requests, records a latency sample and updates the RIF gauge.
   /// No-ops for probes (`is_probe == true`) because probes bypass the upstream
   /// and are never registered with [`state::on_job_arrival`].
+  #[cfg_attr(not(feature = "observability"), allow(unused_variables))]
   fn on_stream_complete(&mut self, envoy_filter: &mut EHF) {
     if self.is_probe {
       return;
     }
     if let Some(t0) = self.started.take() {
       state::on_job_complete(self.arrival_rif, t0);
+      #[cfg(feature = "observability")]
       let _ = envoy_filter.increment_counter(self.samples, 1);
+      #[cfg(feature = "observability")]
       let _ = envoy_filter.set_gauge(self.rif, state::current_rif() as u64);
     }
   }
@@ -178,7 +205,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for ResponderFilter {
 
 
 
-#[cfg(test)]
+#[cfg(all(test, feature = "observability"))]
 mod tests {
   use super::*;
   use envoy_proxy_dynamic_modules_rust_sdk::{EnvoyBuffer, MockEnvoyHttpFilter};

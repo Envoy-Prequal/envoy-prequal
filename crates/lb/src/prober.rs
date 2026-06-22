@@ -53,6 +53,9 @@ impl Prober {
   }
 
   async fn send_probe(replica: &Replica) -> Result<ProbeResult, ProbeError> {
+    // RTT is only ever fed to the `probe_rtt_us` histogram; without the
+    // `observability` feature it is never measured.
+    #[cfg(feature = "observability")]
     let t0 = Instant::now();
     let url = format!("http://{}/probe", replica.address);
     let response = HTTP_CLIENT.get(&url).send().await?.error_for_status()?;
@@ -67,10 +70,12 @@ impl Prober {
     .ok_or(ProbeError::BadPayload)?;
 
     let t1 = Instant::now();
+    #[cfg(feature = "observability")]
     let rtt_us = t1.duration_since(t0).as_micros() as u64;
     Ok(ProbeResult {
       rif: payload.rif as usize,
       latency_us: payload.latency_us,
+      #[cfg(feature = "observability")]
       rtt_us,
       arrived_at: t1,
     })
@@ -123,6 +128,10 @@ impl Prober {
     distinct_indices.into_vec()
   }
 
+  // Without the `observability` feature the `recorder` is a no-op ZST that is
+  // never read, and the `Err` arm's `err` is only inspected to classify the
+  // failure metric — both become unused once metric recording compiles out.
+  #[cfg_attr(not(feature = "observability"), allow(unused_variables))]
   async fn send_probes_and_update_pool(
     replicas: Vec<Replica>,
     probe_pool: Arc<Mutex<PoolState>>,
@@ -134,6 +143,7 @@ impl Prober {
     let mut probes = JoinSet::<(Replica, Result<ProbeResult, ProbeError>)>::new();
 
     for replica in replicas {
+      #[cfg(feature = "observability")]
       recorder.lock().record_probe_sent(replica.index as u32);
 
       probes.spawn(async move {
@@ -162,18 +172,22 @@ impl Prober {
             let st = &mut *pool;
             st.pool.push(entry, &mut st.metrics);
           }
+          #[cfg(feature = "observability")]
           recorder
             .lock()
             .record_probe_ok(replica.index as u32, probe_result.rtt_us);
         },
         Err(err) => {
-          let mut rec = recorder.lock();
-          if let ProbeError::Http(e) = err
-            && e.is_timeout()
+          #[cfg(feature = "observability")]
           {
-            rec.record_probe_timeout(replica.index as u32);
-          } else {
-            rec.record_probe_failed(replica.index as u32);
+            let mut rec = recorder.lock();
+            if let ProbeError::Http(e) = err
+              && e.is_timeout()
+            {
+              rec.record_probe_timeout(replica.index as u32);
+            } else {
+              rec.record_probe_failed(replica.index as u32);
+            }
           }
         },
       }
@@ -191,10 +205,14 @@ struct Replica {
 struct ProbeResult {
   rif: usize,
   latency_us: u32,
+  #[cfg(feature = "observability")]
   rtt_us: u64,
   arrived_at: Instant,
 }
 
+// The error payload is only inspected to split failures into timeout vs error
+// metrics, which compile out without the `observability` feature.
+#[cfg_attr(not(feature = "observability"), allow(dead_code))]
 enum ProbeError {
   Http(reqwest::Error),
   BadPayload,
@@ -206,7 +224,7 @@ impl From<reqwest::Error> for ProbeError {
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "observability"))]
 mod tests {
   use super::*;
   use crate::metrics::Recorder;

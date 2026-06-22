@@ -7,7 +7,9 @@ mod prober;
 mod rif_distribution;
 
 use crate::config::PrequalLbConfig as LbConfig;
-use crate::metrics::{LbStats, ProbeRecorder, Recorder};
+#[cfg(feature = "observability")]
+use crate::metrics::LbStats;
+use crate::metrics::{ProbeRecorder, Recorder};
 use crate::probe_pool::{PoolState, ProbePool};
 use crate::prober::Prober;
 use crate::rif_distribution::RifDistribution;
@@ -15,10 +17,12 @@ use envoy_proxy_dynamic_modules_rust_sdk::*;
 use parking_lot::Mutex;
 use rand::RngExt;
 use std::sync::Arc;
+#[cfg(feature = "observability")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Upper bound on how often a worker flushes accumulated metrics to the ABI.
+#[cfg(feature = "observability")]
 const COMMIT_INTERVAL_US: u64 = 100_000;
 
 fn program_init() -> bool {
@@ -56,7 +60,9 @@ fn new_lb_config_from_parsed(
   lb_config: LbConfig,
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
 ) -> PrequalLbConfig {
+  #[cfg(feature = "observability")]
   let lb_stats = LbStats::register(&*envoy_lb_config);
+  #[cfg(feature = "observability")]
   if let Some(stats) = &lb_stats {
     stats.publish_config(&*envoy_lb_config, lb_config.effective_q_rif());
   }
@@ -77,9 +83,12 @@ fn new_lb_config_from_parsed(
       lb_config.effective_q_rif(),
     ))),
     lb_config: Arc::new(lb_config),
+    #[cfg(feature = "observability")]
     lb_stats,
     recorder: Arc::new(Mutex::new(ProbeRecorder::default())),
+    #[cfg(feature = "observability")]
     commit_start: Instant::now(),
+    #[cfg(feature = "observability")]
     commit_deadline: Arc::new(AtomicU64::new(0)),
   }
 }
@@ -91,9 +100,12 @@ struct PrequalLbConfig {
   lb_config: Arc<LbConfig>,
   probe_pool: Arc<Mutex<PoolState>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
+  #[cfg(feature = "observability")]
   lb_stats: Option<Arc<LbStats>>,
   recorder: Arc<Mutex<ProbeRecorder>>,
+  #[cfg(feature = "observability")]
   commit_start: Instant,
+  #[cfg(feature = "observability")]
   commit_deadline: Arc<AtomicU64>,
 }
 
@@ -118,9 +130,12 @@ impl LoadBalancerConfig for PrequalLbConfig {
         self.recorder.clone(),
       ),
       probe_rate,
+      #[cfg(feature = "observability")]
       lb_stats: self.lb_stats.clone(),
       recorder: self.recorder.clone(),
+      #[cfg(feature = "observability")]
       commit_start: self.commit_start,
+      #[cfg(feature = "observability")]
       commit_deadline: self.commit_deadline.clone(),
     })
   }
@@ -128,15 +143,21 @@ impl LoadBalancerConfig for PrequalLbConfig {
 
 // Check cache misses on this many arcs maybe?
 struct PrequalLoadBalancer {
+  // Only read by the metric-commit FFI flush, which is compiled out without the
+  // `observability` feature; kept here so the struct layout is otherwise stable.
+  #[cfg_attr(not(feature = "observability"), allow(dead_code))]
   envoy_lb_config: Arc<dyn EnvoyLbConfig>,
   lb_config: Arc<LbConfig>,
   probe_pool: Arc<Mutex<PoolState>>,
   rif_distribution: Arc<Mutex<RifDistribution>>,
   prober: Prober,
   probe_rate: f64,
+  #[cfg(feature = "observability")]
   lb_stats: Option<Arc<LbStats>>,
   recorder: Arc<Mutex<ProbeRecorder>>,
+  #[cfg(feature = "observability")]
   commit_start: Instant,
+  #[cfg(feature = "observability")]
   commit_deadline: Arc<AtomicU64>,
 }
 
@@ -216,6 +237,7 @@ impl PrequalLoadBalancer {
 
   /// Returns true for the single worker elected to flush this interval, advancing
   /// the shared deadline so the next flush is at least `COMMIT_INTERVAL_US` later.
+  #[cfg(feature = "observability")]
   fn should_commit(&self, now: Instant) -> bool {
     let elapsed = now.saturating_duration_since(self.commit_start).as_micros() as u64;
     let deadline = self.commit_deadline.load(Ordering::Relaxed);
@@ -233,6 +255,7 @@ impl PrequalLoadBalancer {
 
   fn choose_host_could_panic(&mut self, envoy_lb: &dyn EnvoyLoadBalancer) -> Option<HostSelection> {
     // Maybe we wanna use a faster timer like quanta
+    #[cfg(feature = "observability")]
     let t0 = Instant::now();
 
     let healthy_host_count = envoy_lb.get_healthy_hosts_count(0);
@@ -258,6 +281,7 @@ impl PrequalLoadBalancer {
     };
 
     // Commit done before, so that this call is included in the measured time
+    #[cfg(feature = "observability")]
     if self.should_commit(t0)
       && let Some(stats) = &self.lb_stats
     {
@@ -266,6 +290,7 @@ impl PrequalLoadBalancer {
         .metrics
         .commit_recorded(envoy_lb, self.envoy_lb_config.as_ref(), stats, &mut probe);
     }
+    #[cfg(feature = "observability")]
     state
       .metrics
       .record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);

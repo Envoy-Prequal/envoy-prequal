@@ -68,6 +68,23 @@ For native builds (only if your toolchain's glibc matches the Envoy image):
 cargo build --release
 ```
 
+### Observability-free variant
+
+Both crates expose an `observability` Cargo feature (on by default). Disabling it
+compiles out every Envoy stat, the periodic metric-commit FFI flush, per-request
+and per-probe latency timing, and probe-stat recording, leaving the load-balancing
+decisions byte-for-byte identical. Use it to measure observability overhead:
+
+```bash
+cargo build --release -p prequal-lb -p prequal-responder --no-default-features
+```
+
+Build the two cdylib packages explicitly (not the whole workspace): the `bench`
+crate depends on `prequal-lb` with default features and would otherwise re-enable
+the stat code via feature unification. With the feature off, `prequal_lb_*` and
+`prequal_responder_*` stats are gone and Grafana/Prometheus panels simply receive
+no data.
+
 ## Run
 
 After building the `.so` files:

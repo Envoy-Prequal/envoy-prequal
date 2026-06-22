@@ -8,6 +8,11 @@ name = "prequal_responder"
 crate-type = ["cdylib"]
 path = "src/lib.rs"
 
+[features]
+# default = ["observability"]
+default = []
+observability = []
+
 [dependencies]
 envoy-proxy-dynamic-modules-rust-sdk.workspace = true
 prequal-common = { path = "../common" }

@@ -8,6 +8,11 @@ name = "prequal"
 crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
+[features]
+# default = ["observability"]
+default = []
+observability = []
+
 [dependencies]
 envoy-proxy-dynamic-modules-rust-sdk.workspace = true
 tokio.workspace = true

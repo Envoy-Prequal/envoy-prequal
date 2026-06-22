@@ -130,6 +130,9 @@ fn bucket(r: &Ring, rif: u32) -> &RwLock<VecDeque<Sample>> {
 }
 
 /// Return the current number of requests in flight.
+///
+/// Only consumed by the Envoy RIF gauge
+#[cfg_attr(not(feature = "observability"), allow(dead_code))]
 pub fn current_rif() -> u32 {
   state().current_rif()
 }
