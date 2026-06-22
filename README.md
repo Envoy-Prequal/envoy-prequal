@@ -17,18 +17,17 @@ x-prequal-latency-us: 2310
 ```
 
 - **`x-prequal-rif`** — requests in flight at the replica *right now* (the probe itself is never counted).
-- **`x-prequal-latency-us`** — the responder's recent-latency estimate: the median of completed-request latencies whose arrival-RIF was within ±1 of the current RIF, over a **1 s sliding window**. Falls back to the median of all in-window samples when fewer than 3 match; `0` when there are no samples yet (a cold replica).
+- **`x-prequal-latency-us`** — the responder's recent-latency estimate: the median of completed-request latencies whose arrival-RIF was within ±1 of the current RIF, over a **1 s sliding window**. Falls back to the median of all in-window samples when fewer than 3 match; `0` when there are no samples yet.
 
-For each request the LB:
+For each request the following happens:
 
-1. Probes `probe_rate` randomly-chosen healthy replicas (on average; the fractional part is dithered), asynchronously and off the hot path, each with a short fixed timeout, and folds each answer into the pool. <!-- TODO: make the per-probe timeout configurable; currently fixed at 3 ms in crates/lb/src/prober.rs -->
-2. Maintains a probe pool with 0-1 entries per replica, size-capped at `pool_size`, with entries expiring after `max_age_ms` ms.
-3. Selects via HCL against a dynamic RIF threshold:
-   - The threshold is the `q_rif` quantile of recently-observed RIFs (`mean + z(q_rif)·σ` over a sliding window of `rif_distribution_window` samples). Replicas with `rif ≤ threshold` are cold, the rest hot.
+1. `probe_rate` number of randomly-chosen healthy replicas are probed (on average; the fractional part is dithered), asynchronously and off the hot path, each with a short fixed timeout, and folds each answer into the pool. <!-- TODO: make the per-probe timeout configurable; currently fixed at 3 ms in crates/lb/src/prober.rs -->
+2. A replica is selected by HCL (see paper):
+   - `q_rif` is the quantile of recently-observed RIFs (`mean + z(q_rif)·σ` over a sliding window of `rif_distribution_window` samples). Replicas with `rif ≤ threshold` are cold, the rest hot.
    - If any cold replica exists → pick the cold one with the lowest latency.
    - If all are hot → pick the one with the lowest RIF.
    - If the pool holds fewer than 2 entries → fall back to uniform random.
-4. Applies Prequal's pool hygiene: a picked probe's RIF is bumped by 1 (self-send compensation) and consumes one of its `b_reuse` uses; a per-query removal rate `r_remove` (dithered) evicts entries, alternating each time between the oldest and the worst (highest-RIF hot, else highest-latency cold) entry; expired and removed-host entries are dropped.
+3. Picked replica's RIF in the pool is incremented by 1, and its amount of uses left is decremented. Probe pool entries are evicted according to removal rate `r_remove`, alternating each time between oldest and worst by HCL.
 
 ```mermaid
 sequenceDiagram
@@ -52,7 +51,7 @@ sequenceDiagram
     R-->>C: response
 ```
 
-The reuse budget `b_reuse` is derived, not configured (Prequal §4): 
+The reuse budget `b_reuse` is derived according to formula: 
 $$
 b_{\text{reuse}} = \max\!\left(1,\;
 \frac{1 + \delta_{\text{reuse}}}{\left(1 - \dfrac{n_{\text{pool}}}{n_{\text{replicas}}}\right) r_{\text{probe}} - r_{\text{remove}}}
@@ -61,7 +60,7 @@ $$
 
 You tune $\delta_{\text{reuse}}$ with `reuse_delta`; the LB computes `b_reuse` and recomputes it when the replica count changes.
 
-Field-by-field defaults are in [Configuration](#configuration); the source of truth for the algorithm is [`crates/lb/src/probe_pool.rs`](crates/lb/src/probe_pool.rs) and [`rif_distribution.rs`](crates/lb/src/rif_distribution.rs), with onboarding notes under [`claude-onboarding/`](claude-onboarding/).
+Field-by-field defaults are in [Configuration](#configuration); the source of truth for the algorithm is [`crates/lb/src/probe_pool.rs`](crates/lb/src/probe_pool.rs) and [`rif_distribution.rs`](crates/lb/src/rif_distribution.rs).
 
 ---
 
@@ -123,7 +122,7 @@ Each `sidecar ↔ sidecar` edge carries both request traffic and `GET /probe` �
 
 ## Quickstart
 
-The self-contained way to run Prequal end-to-end is the **demo** — an ingress LB in front of a few skewed replicas, built and torn down by one script:
+The self-contained way to run Prequal end-to-end is the **demo** — an ingress LB in front of a few replicas:
 
 ```bash
 cd demo
@@ -139,7 +138,7 @@ It builds both `.so` modules, boots the stack, and shows the LB steering traffic
 The dynamic modules must be compiled to match the glibc of the Envoy runtime image, so a builder container cross-compiles them. From the repo root (or via the demo's bundled `builder` service):
 
 ```bash
-docker compose --profile build run --rm builder      # in the harness repo; or `cd demo && ./run.sh`
+docker compose --profile build run --rm builder
 ```
 
 This produces `target/release/libprequal.so` and `target/release/libprequal_responder.so`, which need to be bind-mounted into the Envoy containers at runtime. The builder image is just `rust:1-bookworm` + `clang` ([builder/Dockerfile](builder/Dockerfile)).
@@ -152,12 +151,12 @@ cargo build --release
 
 ## Configuration
 
-`libprequal.so` loads its config **once at init** from a JSON file, and should be mounted at `/etc/envoy/prequal.json`, overridable via `PREQUAL_CONFIG_PATH` in env. All fields are optional; omitted fields take the defaults below. The file is parsed strictly: an unknown field, an out-of-range value, or a parse error is rejected and the **defaults are used** (a warning is logged). To change a value, edit the JSON and restart the ingress Envoy.
+`libprequal.so` loads its config **once at init** from a JSON file, and should be mounted at `/etc/envoy/prequal.json`, overridable via `PREQUAL_CONFIG_PATH` in env. All fields are optional; omitted fields take the defaults below. The file is parsed strictly: an unknown field, an out-of-range value, or a parse error is rejected and deliberately crashes Envoy on startup. To change a value, edit the JSON and restart the ingress Envoy.
 
 
 | Field                     | Type            | Default | Meaning                                              |
 | ------------------------- | --------------- | ------- | ---------------------------------------------------- |
-| `q_rif`                   | float`0.0–1.0` | `0.75`  | RIF quantile for the hot/cold threshold              |
+| `q_rif`                   | float`0.0–1.0` | `0.6`  | RIF quantile for the hot/cold threshold              |
 | `probe_rate`              | float`≥ 0`     | `2.0`   | Probes sent per incoming request                     |
 | `pool_size`               | int`≥ 1`       | `16`    | Max probe entries retained in the pool               |
 | `max_age_ms`              | int`≥ 1`       | `100`   | Max age of a pool entry (ms) before it expires       |
@@ -165,9 +164,6 @@ cargo build --release
 | `r_remove`                | float`≥ 0`     | `0.5`   | Per-query pool eviction rate                         |
 | `reuse_delta`             | float`≥ −1`   | `1.0`   | Probe-accumulation slack; feeds the derived`b_reuse` |
 
-> Note: `b_reuse` is **derived** from `reuse_delta`, `pool_size`, `probe_rate`, `r_remove`, and the live replica count — it is not a config field.
-
-**Backend workload** (synthetic per-request cost, irrelevant to the LB and responder modules) is set through the `service/` env vars (`HASH_CALCULATIONS`, `RANDOM_ARRAY_ACCESSES`, `IO_OPERATIONS`, each with a `_SD` stddev, plus `WORKER_POOL_SIZE`) — see [service/README.md](service/README.md).
 
 ## Observability
 
@@ -178,20 +174,11 @@ Both modules export Envoy stats (scrapeable at `/stats/prometheus` on each admin
 
 (In Envoy's Prometheus output these custom stats are emitted with the `envoy_dynamicmodulescustom_` prefix, e.g. `envoy_dynamicmodulescustom_prequal_lb_select_hcl`.)
 
-The Compose-based stack provisions Prometheus (1 s scrape) and Grafana with three dashboards — `prequal-lb`, `replica-cpu`, `envoy-latency` ([monitoring/grafana/dashboards/](monitoring/grafana/dashboards/)). When run via the harness, Grafana is at `http://localhost:3000` (`admin`/`admin`) and Envoy admin at `http://localhost:9901`.
-
 ## Integration & deployment
 
-You do not need this repo's testbed to adopt Prequal — you need the two `.so` modules and the probe contract.
+**Bring your own probe source.** `libprequal.so` only needs *something* answering the probe contract (the `x-prequal-rif` and `x-prequal-latency-us` response headers on `GET /probe`). `libprequal_responder.so` is the reference producer, but any middleware, sidecar, or application that exposes that endpoint works. The responder is the easy path when your backends are plain HTTP servers; implement the contract directly if you already requests track in-flight and latency internally.
 
-**Bring your own probe source.** `libprequal.so` only needs *something* answering the probe contract (the `x-prequal-rif` and `x-prequal-latency-us` response headers on `GET /probe`). `libprequal_responder.so` is the reference producer, but any middleware, sidecar, or application that exposes that endpoint works. The responder is the easy path when your backends are plain HTTP servers; implement the contract directly if you already track in-flight and latency internally.
-
-**Recommended — you already run a service mesh.** If an Envoy already sits on each node/pod, attach *both* extensions to the Envoys you have: the `prequal_responder` HTTP filter on the backend side and the `prequal` LB policy on the client side. No new network hop and effectively no added footprint — you are adding two extensions to a proxy that's already in the path. This is the preferred deployment.
-
-**Greenfield — no proxy in the path yet.** Introducing Envoy solely for Prequal adds a layer: one extra proxy hop per request plus the sidecar's own CPU/RAM. Budget for it before committing:
-
-- The *decision* cost is small and directly measured — `prequal_lb_choose_host_latency_us` (per-request HCL selection) and `prequal_lb_probe_rtt_us` (probe round-trip).
-- The *layer* cost is the usual Envoy sidecar overhead (an extra hop; on the order of 10s of MB RAM per instance idle, CPU scaling with RPS). These figures are workload- and hardware-specific — **measure your own** with the Grafana `replica-cpu` / `envoy-latency` dashboards before sizing. The numbers above are approximate, not guarantees.
+**If you already run a service mesh.** If an Envoy already sits on each node/pod, attach *both* extensions to the Envoys you have: the `prequal_responder` HTTP filter on the backend side and the `prequal` LB policy on the client side. No new network hop and effectively no added footprint — you are adding two extensions to a proxy that's already in the path. This is the preferred deployment.
 
 <!-- TODO(report): once published, link the final report's overhead/latency section here. -->
 
