@@ -659,6 +659,10 @@ mod tests {
         *id += 1;
         Ok(EnvoyHistogramId(val))
       });
+
+      cfg
+        .expect_define_gauge_vec()
+        .returning(|_, _| Ok(EnvoyGaugeVecId(500)));
     }
 
     let lb_stats = LbStats::register(&cfg).unwrap();
@@ -951,6 +955,9 @@ mod tests {
     cfg
       .expect_define_histogram()
       .returning(|_| Ok(EnvoyHistogramId(4)));
+    cfg
+      .expect_define_gauge_vec()
+      .returning(|_, _| Ok(EnvoyGaugeVecId(5)));
 
     let lb_stats = LbStats::register(&cfg).unwrap();
 

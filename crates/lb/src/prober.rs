@@ -258,22 +258,60 @@ mod tests {
     false
   }
 
+  /// Serves sequential keep-alive requests on a single connection, replying
+  /// with `response` each time, until the peer closes. Keeping the connection
+  /// open lets a warmed-up pooled connection be reused by the probe under test.
   async fn respond_with(mut socket: tokio::net::TcpStream, response: &str) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut buf = [0; 1024];
-    let _ = socket.read(&mut buf).await;
-    let _ = socket.write_all(response.as_bytes()).await;
+    loop {
+      match socket.read(&mut buf).await {
+        Ok(0) | Err(_) => return, // peer closed or errored
+        Ok(_) => {
+          if socket.write_all(response.as_bytes()).await.is_err() {
+            return;
+          }
+        },
+      }
+    }
   }
 
+  /// Starts a mock server that replies with `response` to every connection,
+  /// each kept alive for reuse. Keeps accepting so a test can warm the
+  /// connection pool with an extra request before the one it measures.
   async fn start_mock_server(response: String) -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-      if let Ok((socket, _)) = listener.accept().await {
-        respond_with(socket, &response).await;
+      while let Ok((socket, _)) = listener.accept().await {
+        let response = response.clone();
+        tokio::spawn(async move { respond_with(socket, &response).await });
       }
     });
     addr
+  }
+
+  /// Establishes a warm, pooled `HTTP_CLIENT` connection to `addr` on
+  /// `PROBER_RUNTIME` so the measured probe never pays cold-start cost. Probes
+  /// run on `PROBER_RUNTIME` and reqwest connections are bound to the runtime
+  /// that created them, while the 3ms probe timeout is too tight to absorb a
+  /// cold TCP handshake — which would misclassify an HTTP error as a timeout.
+  /// We retry until one request lands within that budget; the resulting
+  /// keep-alive connection then stays in the pool for the probe to reuse.
+  async fn warm_probe_connection(addr: std::net::SocketAddr) {
+    let url = format!("http://{addr}/probe");
+    PROBER_RUNTIME
+      .spawn(async move {
+        for _ in 0 .. 200 {
+          if HTTP_CLIENT.get(&url).send().await.is_ok() {
+            return;
+          }
+          tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("failed to warm probe connection to {url}");
+      })
+      .await
+      .unwrap();
   }
 
   #[test]
@@ -301,6 +339,10 @@ mod tests {
     let addr = start_mock_server(response).await;
     let (mut prober, pool, rif, recorder) = setup_prober(1.0);
 
+    // Warm the connection so cold-start TCP setup doesn't exhaust the 3ms probe
+    // timeout and turn this success into a timeout.
+    warm_probe_connection(addr).await;
+
     prober.send_probes(
       &MockEnvoyLoadBalancer {
         hosts: vec![Some(addr.to_string())],
@@ -318,6 +360,10 @@ mod tests {
     let response = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n".to_string();
     let addr = start_mock_server(response).await;
     let (mut prober, _, _, recorder) = setup_prober(1.0);
+
+    // Warm the connection so the cold-start TCP handshake doesn't exhaust the
+    // 3ms probe timeout, which would record this 500 as a timeout, not a failure.
+    warm_probe_connection(addr).await;
 
     prober.send_probes(
       &MockEnvoyLoadBalancer {
@@ -365,6 +411,10 @@ mod tests {
   async fn test_send_probes_bad_payload() {
     let addr = start_mock_server("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string()).await;
     let (mut prober, _, _, recorder) = setup_prober(1.0);
+
+    // Warm the connection so cold-start TCP setup doesn't exhaust the 3ms probe
+    // timeout and record this bad payload as a timeout instead of a failure.
+    warm_probe_connection(addr).await;
 
     prober.send_probes(
       &MockEnvoyLoadBalancer {
