@@ -47,7 +47,6 @@ enum EvictionRule {
 ///
 /// Invariants:
 /// - `entries.len()` is less than or equal to `max_size`
-/// - `entries` contains at most one entry per replica, identified by `replica_idx`
 /// - `max_size` is greater than 0
 /// - `max_age` is greater than 0
 /// - `reuse_delta` is finite and greater than or equal to -1
@@ -153,27 +152,12 @@ impl ProbePool {
     self.b_reuse = b_reuse;
   }
 
-  /// Adds a probe response. If a probe for the same replica already exists,
-  /// only the fresher one (by `received_at`) is kept — a stale probe arriving
-  /// after a newer one is rejected. The pool holds at most one probe per
-  /// replica. If at capacity after de-dupe, evicts the oldest by `received_at`
-  /// (FIFO).
+  /// Adds a probe response. Duplicates per replica are allowed. If at
+  /// capacity, evicts the oldest by `received_at` (FIFO).
   /// Prequal eviction mechanism I.
   ///
   /// This method never panics so long as `impl PoolRecorder` never panics.
   pub fn push(&mut self, mut e: ProbeEntry, recorder: &mut impl PoolRecorder) {
-    if let Some(pos) = self
-      .entries
-      .iter()
-      .position(|p| p.replica_idx == e.replica_idx)
-    {
-      if self.entries[pos].received_at < e.received_at {
-        e.uses_left = self.next_budget();
-        self.entries[pos] = e;
-      }
-      return;
-    }
-
     if self.entries.len() >= self.max_size {
       self.remove_oldest(recorder);
     }
@@ -589,7 +573,7 @@ mod tests {
   }
 
   #[test]
-  fn push_dedupes_by_replica_freshest_wins() {
+  fn push_allows_duplicate_replicas() {
     let mut rec = MockPoolRecorder::new();
     let mut p = pool(4, 1.0, 0.0);
     let t = Instant::now();
@@ -598,22 +582,7 @@ mod tests {
       ProbeEntry::new(1, 9, 99, t + Duration::from_millis(1)),
       &mut rec,
     );
-    assert_eq!(p.len(), 1);
-    assert_eq!(p.iter().next().unwrap().rif, 9);
-  }
-
-  #[test]
-  fn push_rejects_stale_probe_for_same_replica() {
-    let mut rec = MockPoolRecorder::new();
-    let mut p = pool(4, 1.0, 0.0);
-    let t = Instant::now();
-    p.push(
-      ProbeEntry::new(1, 9, 99, t + Duration::from_millis(10)),
-      &mut rec,
-    ); // fresh first
-    p.push(ProbeEntry::new(1, 5, 10, t), &mut rec); // stale arriving late
-    assert_eq!(p.len(), 1);
-    assert_eq!(p.iter().next().unwrap().rif, 9); // fresh probe still wins
+    assert_eq!(p.len(), 2);
   }
 
   #[test]
