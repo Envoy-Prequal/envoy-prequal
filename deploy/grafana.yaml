@@ -10,7 +10,7 @@ data:
   datasource.yml: |
     apiVersion: 1
     datasources:
-      - { name: Prometheus, type: prometheus, url: "http://prometheus:9090", isDefault: true }
+      - { name: Prometheus, type: prometheus, url: "http://prometheus:9090", isDefault: true, jsonData: { timeInterval: "5s" } }
   dashboards.yml: |
     apiVersion: 1
     providers:
