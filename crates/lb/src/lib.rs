@@ -306,6 +306,10 @@ mod tests {
     cfg
       .expect_define_histogram()
       .returning(|_| Ok(EnvoyHistogramId(4)));
+    cfg
+      .expect_define_gauge_vec()
+      .returning(|_, _| Ok(EnvoyGaugeVecId(5)));
+    cfg.expect_set_gauge_vec().returning(|_, _, _| Ok(()));
     cfg.expect_increment_counter().returning(|_, _| Ok(()));
     cfg
       .expect_increment_counter_vec()
