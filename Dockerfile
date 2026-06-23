@@ -27,15 +27,15 @@ COPY --from=builder /work/target/release/libprequal.so /envoy/extensions/libpreq
 ENV ENVOY_DYNAMIC_MODULES_SEARCH_PATH=/envoy/extensions
 
 FROM envoyproxy/envoy:v1.38.2 AS backend
+# Python service variant (service-py/) instead of Node — CPython has no JIT, so this
+# isolates whether the per-run warm-up hump is V8 tier-up. Same work model + HTTP surface.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates \
-    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
+    && apt-get install -y --no-install-recommends python3 python3-pip ca-certificates \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY service/package*.json ./
-RUN npm install --omit=dev
-COPY --from=node-build /app/dist ./dist
+COPY service-py/requirements.txt ./
+RUN pip3 install --no-cache-dir --break-system-packages -r requirements.txt
+COPY service-py/app.py ./
 COPY --from=builder /work/target/release/libprequal_responder.so /envoy/extensions/libprequal_responder.so
 ENV PORT=3001
 ENV ENVOY_DYNAMIC_MODULES_SEARCH_PATH=/envoy/extensions
