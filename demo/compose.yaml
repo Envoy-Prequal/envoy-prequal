@@ -87,5 +87,5 @@ services:
     environment:
       CARGO_HOME: /work/target/.cargo-home
     volumes:
-      - ..:/work
+      - ../:/work
     command: cargo build --release

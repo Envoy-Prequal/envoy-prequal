@@ -31,8 +31,8 @@ TALLY_CONCURRENCY=${TALLY_CONCURRENCY:-16}
 SKIP_BUILD=${SKIP_BUILD:-0}
 REBUILD=${REBUILD:-0}
 
-SO_LB=../target/release/libprequal.so
-SO_RESPONDER=../target/release/libprequal_responder.so
+SO_LB=../../target/release/libprequal.so
+SO_RESPONDER=../../target/release/libprequal_responder.so
 
 # GET one backend's probe signal (HTTP/2 h2c). Values arrive as the
 # x-prequal-rif / x-prequal-latency-us response headers, not a body.
@@ -76,13 +76,13 @@ needs_build() {
   [ "$REBUILD" = "1" ] && return 0
   [ ! -f "$SO_LB" ] || [ ! -f "$SO_RESPONDER" ] && return 0
   local newer
-  newer=$(find ../crates ../Cargo.toml ../Cargo.lock -newer "$SO_LB" -print -quit 2>/dev/null)
+  newer=$(find ../../crates ../../Cargo.toml ../../Cargo.lock -newer "$SO_LB" -print -quit 2>/dev/null)
   [ -n "$newer" ]
 }
 
 build_so() {
   echo "--- rebuilding libprequal.so + libprequal_responder.so via builder service ---"
-  docker compose --profile build run --rm builder cargo build --release
+  docker compose -f ../compose.yaml --profile build run --rm builder cargo build --release
 }
 
 # Ready when the ingress serves /work and every backend answers /probe.
@@ -99,14 +99,14 @@ wait_ready() {
     sleep 0.5
   done
   echo "stack never became ready" >&2
-  docker compose logs --tail 100 >&2 || true
+  docker compose -f ../compose.yaml logs --tail 100 >&2 || true
   return 1
 }
 
 cleanup() {
   echo
   echo "--- tearing down ---"
-  docker compose down -v --remove-orphans >/dev/null 2>&1 || true
+  docker compose -f ../compose.yaml down -v --remove-orphans >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -123,7 +123,7 @@ else
 fi
 
 echo "--- starting stack (ingress + 3 backends) ---"
-docker compose up -d --build
+docker compose -f ../compose.yaml up -d --build
 
 echo "--- waiting for ingress + all backends ---"
 wait_ready
@@ -218,7 +218,7 @@ printf '  %-18s %s\n' 'rif_threshold' "$rif"
 echo '  per-replica selected (count | share of selects total):'
 # Build an IP->hostname map from docker inspect while the stack is still up.
 # Format: "IP hostname" per line, one entry per backend container.
-ip_map=$(docker compose ps -q 2>/dev/null \
+ip_map=$(docker compose -f ../compose.yaml ps -q 2>/dev/null \
   | xargs -r docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}} {{.Config.Hostname}}' \
   2>/dev/null || true)
 # Rewrite `..._select_selected{replica="IP:PORT"} N` -> `    hostname/IP:PORT  N  (P%)`.

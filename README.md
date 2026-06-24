@@ -125,7 +125,7 @@ Each `sidecar ↔ sidecar` edge carries both request traffic and `GET /probe` �
 The self-contained way to run Prequal end-to-end is the **demo** — an ingress LB in front of a few replicas:
 
 ```bash
-cd demo
+cd demo/walkthrough
 ./run.sh
 ```
 
