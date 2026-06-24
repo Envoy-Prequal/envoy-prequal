@@ -240,8 +240,6 @@ impl PrequalLoadBalancer {
       return None;
     }
 
-    self.prober.send_probes(envoy_lb, healthy_host_count);
-
     // Lock acquired only temporarily, it gets unlocked immediately after this statement
     let rif_threshold = self.rif_distribution.lock().get_rif_threshold();
     let mut pool = self.probe_pool.lock();
@@ -269,6 +267,12 @@ impl PrequalLoadBalancer {
     state
       .metrics
       .record_choose_host_latency(t0.elapsed().as_micros().min(u64::MAX as u128) as u64);
+    drop(pool);
+
+    // Non-uniform probing: probe the replica we just selected (1 extra probe on top of the
+    // random ones), so the hosts we actually route to keep fresh RIF in the pool. Done after
+    // selection so the picked index is known; probes are async so the selection is unaffected.
+    self.prober.send_probes(envoy_lb, healthy_host_count, selected_index as usize);
 
     Some(HostSelection::at_default_priority(selected_index))
   }

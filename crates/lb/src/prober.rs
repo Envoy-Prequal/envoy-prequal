@@ -77,13 +77,18 @@ impl Prober {
   }
 
   /// Uses a separate thread to send probes to replicas
-  pub fn send_probes(&mut self, envoy_lb: &dyn EnvoyLoadBalancer, healthy_host_count: usize) {
+  pub fn send_probes(
+    &mut self,
+    envoy_lb: &dyn EnvoyLoadBalancer,
+    healthy_host_count: usize,
+    picked_replica_idx: usize,
+  ) {
     let handle = PROBER_RUNTIME.handle();
     let probe_amount = self.next_probe_count();
 
     // if a replica returns None as the ip it's filtered out here, so the amount of probes sent
     // might be lower than the computed probe amount.
-    let replica_ips = Self::pick_replicas_to_probe(probe_amount, healthy_host_count)
+    let mut replica_ips = Self::pick_replicas_to_probe(probe_amount, healthy_host_count)
       .iter()
       .filter_map(|index| {
         let address = envoy_lb.get_healthy_host_address(0, *index)?;
@@ -94,6 +99,16 @@ impl Prober {
         })
       })
       .collect::<Vec<Replica>>();
+
+    // Non-uniform probing: always also probe the replica choose_host selected, so the replicas
+    // we actually route to keep fresh RIF (1 extra probe on top of the random ones).
+    if let Some(address) = envoy_lb.get_healthy_host_address(0, picked_replica_idx) {
+      replica_ips.push(Replica {
+        index: picked_replica_idx,
+        address,
+        _priority: 0,
+      });
+    }
 
     let probe_pool = self.probe_pool.clone();
     let rif_distribution = self.rif_distribution.clone();
@@ -348,6 +363,7 @@ mod tests {
         hosts: vec![Some(addr.to_string())],
       },
       1,
+      0,
     );
 
     assert!(wait_for_condition(|| recorder.lock().ok.first().cloned().unwrap_or(0) > 0, 100).await);
@@ -370,6 +386,7 @@ mod tests {
         hosts: vec![Some(addr.to_string())],
       },
       1,
+      0,
     );
 
     assert!(
@@ -397,6 +414,7 @@ mod tests {
         hosts: vec![Some(addr.to_string())],
       },
       1,
+      0,
     );
     assert!(
       wait_for_condition(
@@ -421,6 +439,7 @@ mod tests {
         hosts: vec![Some(addr.to_string())],
       },
       1,
+      0,
     );
     assert!(
       wait_for_condition(
@@ -477,7 +496,7 @@ mod tests {
       hosts: vec![None; 10],
     };
 
-    prober.send_probes(&lb, 10);
+    prober.send_probes(&lb, 10, 0);
     std::thread::sleep(Duration::from_millis(10));
 
     let sent_count = recorder.lock().sent.iter().sum::<u64>();
@@ -677,7 +696,7 @@ mod tests {
       ],
     };
 
-    prober.send_probes(&lb, 3);
+    prober.send_probes(&lb, 3, 0);
     let sent_count = recorder.lock().sent.iter().sum::<u64>();
     assert!(sent_count <= 2);
   }
