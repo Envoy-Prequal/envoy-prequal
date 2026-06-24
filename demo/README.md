@@ -1,11 +1,35 @@
 # Prequal LB demo
 
-Self-contained demonstration of the **whole** Prequal loop: one ingress Envoy running `libprequal.so` in front of three responder-sidecar backends with deliberately skewed CPU cost. The LB probes each backend's `/probe` signal and steers traffic toward the colder (lighter) replicas — you watch the hot replica run hotter *and* receive fewer requests.
-
 > For the LB algorithm itself, see the [top-level README](../README.md#how-prequal-works).
 > For the backend image and its workload knobs, see [service/README.md](../service/README.md).
 
-## Topology
+Two self-contained demos, each in its own subfolder:
+
+```
+demo/
+├── compose.yaml     # shared base docker-compose testing environment
+├── walkthrough/     # interactive Compose demo: boots the full stack and drives load
+│   └── run.sh
+└── full-stack/    # step-by-step deployment guide: shows how to wire the .so files
+    ├── reverse-proxy/
+    │   ├── deploy.sh
+    │   ├── ingress.yaml
+    │   └── sidecar.yaml
+    └── mesh/        # service-mesh variant: both extensions in ONE Envoy
+        ├── deploy.sh
+        └── mesh.yaml
+```
+
+---
+
+## walkthrough — interactive demo
+
+One ingress Envoy running `libprequal.so` in front of three responder-sidecar backends
+with deliberately skewed CPU cost. The LB probes each backend's `/probe` signal and
+steers traffic toward the colder replicas — you watch the hot replica run hotter *and*
+receive fewer requests.
+
+### Topology
 
 ```mermaid
 flowchart LR
@@ -15,13 +39,13 @@ flowchart LR
         ingress[libprequal.so]
     end
 
-    subgraph fa[backend fast-a · light CPU]
+    subgraph fa[backend fast-a · 1x CPU workload]
         ra[responder.so] --> na[node :3001]
     end
-    subgraph fb[backend fast-b · light CPU]
+    subgraph fb[backend fast-b · 1x CPU workload]
         rb[responder.so] --> nb[node :3001]
     end
-    subgraph sl[backend slow · ~4x CPU]
+    subgraph sl[backend slow · 4x CPU workload]
         rs[responder.so] --> ns[node :3001]
     end
 
@@ -33,17 +57,20 @@ flowchart LR
     client -. ":8183 /probe" .-> rs
 ```
 
-All three backends share the `service` network alias, so the ingress Envoy's STRICT_DNS cluster discovers them all and load-balances across them with the Prequal policy. Each backend also exposes its probe listener on a distinct host port so the demo can show each replica's live signal. `slow` does ~4× the per-request CPU work of `fast-a`/`fast-b`, so under the same offered load it accumulates higher RIF and latency — exactly the signal Prequal routes away from.
+All three backends share the `service` network alias so the ingress Envoy's STRICT_DNS
+cluster discovers them all. `slow` does ~4× the per-request CPU work of `fast-*`, so
+under the same offered load it accumulates higher RIF and latency — exactly the signal
+Prequal routes away from.
 
-## Prerequisites
+### Prerequisites
 
 - Docker + Compose v2
-- `target/release/libprequal.so` **and** `target/release/libprequal_responder.so` — both are auto-built by `run.sh` (via the bundled `builder` service) when missing or when anything under `crates/` or `Cargo.{toml,lock}` is newer.
+- `target/release/libprequal.so` **and** `target/release/libprequal_responder.so` — auto-built by `run.sh` when missing or stale.
 
-## Run
+### Run
 
 ```bash
-cd demo
+cd demo/walkthrough
 ./run.sh
 ```
 
@@ -120,8 +147,43 @@ Keep `LOAD_BATCH / LOAD_RPS` comfortably below `max_age_ms` if you re-tune eithe
 
 Per-request work cost lives in [compose.yaml](compose.yaml) (`HASH_CALCULATIONS` and its `_SD` per backend). Widen the gap between `backend_slow` and the `fast-*` backends, or lower `WORKER_POOL_SIZE`, to push RIF higher and make the routing skew more pronounced. Full list of workload knobs: [service/README.md](../service/README.md).
 
-## Endpoints (while the stack is up)
+### Endpoints (while the stack is up)
 
 - `curl http://localhost:10000/work` — request through the LB (response includes `hostname`)
 - `curl -i --http2-prior-knowledge http://localhost:8181/probe` — `fast-a` probe signal, in the `x-prequal-rif` / `x-prequal-latency-us` response headers (8182 = `fast-b`, 8183 = `slow`)
 - `curl http://localhost:9901/stats/prometheus | grep prequal_lb` — ingress LB stats
+
+---
+
+## full-stack — deployment guide
+### reverse-proxy/ — each extension in its own end-Envoy
+
+Shows how to wire `libprequal.so` and `libprequal_responder.so` into any Envoy
+deployment using plain `docker run`. No Compose required.
+
+- **`reverse-proxy/ingress.yaml`** — minimal complete Envoy config for the LB side; the annotated `load_balancing_policy` block shows exactly how `libprequal.so` plugs in.
+- **`reverse-proxy/sidecar.yaml`** — minimal complete Envoy config for the responder side; the annotated `http_filters` block shows how `libprequal_responder.so` plugs in.
+- **`reverse-proxy/deploy.sh`** — runnable script covering build → cleanup → deployment → wait for readiness → verify → teardown.
+
+```bash
+cd demo/full-stack/reverse-proxy
+./deploy.sh
+```
+
+### mesh/ — both extensions in one Envoy
+
+The reverse-proxy split above runs each extension in its own Envoy (LB on the
+ingress, responder on each backend sidecar) loaded from separate configs. A mesh
+sidecar needs **both** in a single process — Envoy takes one `-c` config, so the
+two YAMLs must be merged into one. `mesh/mesh.yaml` is that merge:
+
+- **outbound** listener → `backend` cluster, load-balanced by `libprequal.so` (the side that *sends*)
+- **inbound** listener → `libprequal_responder.so` http_filter answering `GET /probe` (the side that *receives*)
+- **`mesh/deploy.sh`** — runnable script covering build → cleanup → deployment → wait for readiness → verify → teardown.
+
+No dedicated ingress, no extra network hop.
+
+```bash
+cd demo/full-stack/mesh
+./deploy.sh
+```

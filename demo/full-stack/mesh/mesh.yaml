@@ -1,0 +1,126 @@
+# Service-mesh Envoy config — BOTH prequal extensions in a SINGLE Envoy process.
+# Mount this at /etc/envoy/envoy.yaml inside the container and run:
+#   envoy -c /etc/envoy/envoy.yaml
+#
+# One process, two roles (no extra network hop):
+#   • OUTBOUND listener → http_connection_manager routes to the `backend`
+#     cluster, whose load_balancing_policy is libprequal.so      (LB side).
+#   • INBOUND  listener → http_connection_manager runs libprequal_responder.so
+#     as an http_filter answering GET /probe                     (responder side).
+# A mesh sidecar both *sends* (outbound, picks a peer via the LB policy) and
+# *receives* (inbound, answers peers' probes), so it needs both — here in the
+# same Envoy. This is the merge of ../reverse-proxy/ingress.yaml + ../reverse-proxy/sidecar.yaml:
+# two separate configs in the reverse-proxy split, one config on a mesh sidecar.
+static_resources:
+  listeners:
+    # ── OUTBOUND: local app → mesh. Picks a peer via the prequal LB policy. ──
+    - name: outbound
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 10000 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: outbound
+                codec_type: AUTO
+                route_config:
+                  name: local_route
+                  virtual_hosts:
+                    - name: backend
+                      domains:
+                        - "*"
+                      routes:
+                        - match:
+                            prefix: "/"
+                          route:
+                            cluster: backend
+                http_filters:
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+
+    # ── INBOUND: mesh → local app. Responder filter intercepts GET /probe. ──
+    - name: inbound
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 3000 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: inbound
+                codec_type: AUTO
+                route_config:
+                  name: local_route
+                  virtual_hosts:
+                    - name: local_app
+                      domains:
+                        - "*"
+                      routes:
+                        - match:
+                            prefix: "/"
+                          route:
+                            cluster: local_app
+                http_filters:
+                  # ── Prequal responder filter ────────────────────────────────
+                  # Intercepts GET /probe → replies 200 with:
+                  #   x-prequal-rif: <requests-in-flight>
+                  #   x-prequal-latency-us: <recent-median-latency>
+                  # All other requests forward to local_app.
+                  # Module name must match the filename: libprequal_responder.so
+                  - name: prequal_responder
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilter
+                      dynamic_module_config:
+                        name: prequal_responder
+                      filter_name: prequal_responder
+                  # ───────────────────────────────────────────────────────────
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+
+  clusters:
+    # OUTBOUND target: peer mesh nodes, load-balanced by libprequal.so.
+    - name: backend
+      connect_timeout: 1s
+      type: STRICT_DNS
+      dns_lookup_family: V4_ONLY
+
+      # ── Prequal LB policy ───────────────────────────────────────────────────
+      # Envoy looks for libprequal.so in ENVOY_DYNAMIC_MODULES_SEARCH_PATH; the
+      # module name here must match the filename (libprequal.so → name: prequal).
+      load_balancing_policy:
+        policies:
+          - typed_extension_config:
+              name: envoy.load_balancing_policies.dynamic_modules
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.load_balancing_policies.dynamic_modules.v3.DynamicModulesLoadBalancerConfig
+                dynamic_module_config:
+                  name: prequal
+                lb_policy_name: prequal
+      # ───────────────────────────────────────────────────────────────────────
+
+      load_assignment:
+        cluster_name: backend
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: service, port_value: 3000 }
+
+    # INBOUND target: the local application this sidecar fronts.
+    - name: local_app
+      connect_timeout: 1s
+      type: STATIC
+      load_assignment:
+        cluster_name: local_app
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: 127.0.0.1, port_value: 8080 }
+
+admin:
+  address:
+    socket_address: { address: 0.0.0.0, port_value: 9901 }
