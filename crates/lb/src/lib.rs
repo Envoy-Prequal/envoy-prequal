@@ -21,6 +21,13 @@ use std::time::{Duration, Instant};
 /// Upper bound on how often a worker flushes accumulated metrics to the ABI.
 const COMMIT_INTERVAL_US: u64 = 100_000;
 
+/// Panic-recovery DEMO knob. When `PANIC_INJECT_EVERY=N` (N>0) is set in the LB's environment,
+/// `choose_host` deliberately panics on every Nth call so the `catch_unwind` boundary handler
+/// exercises recovery and increments the `recovered_panics` metric. Default 0 = disabled, so a
+/// normal build/run is completely unaffected. This only exists to demonstrate the panic handler.
+static PANIC_INJECT_EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+static CHOOSE_HOST_CALLS: AtomicU64 = AtomicU64::new(0);
+
 fn program_init() -> bool {
   true
 }
@@ -235,6 +242,16 @@ impl PrequalLoadBalancer {
     // Maybe we wanna use a faster timer like quanta
     let t0 = Instant::now();
 
+    // Panic-recovery DEMO knob, read once. The injected panic fires later (after the pool lock is
+    // held and the selection has mutated state), so the catch_unwind handler must unwind a held
+    // parking_lot guard and rebuild from half-updated state — the realistic path. See the static.
+    let panic_every = *PANIC_INJECT_EVERY.get_or_init(|| {
+      std::env::var("PANIC_INJECT_EVERY")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0)
+    });
+
     let healthy_host_count = envoy_lb.get_healthy_hosts_count(0);
     if healthy_host_count == 0 {
       return None;
@@ -256,6 +273,14 @@ impl PrequalLoadBalancer {
     } else {
       self.backup_selection(healthy_host_count, &mut state.metrics)
     };
+
+    // Panic-recovery DEMO: panic HERE, with the pool lock (`pool`/`state`) still held and after
+    // `select_replica` has already mutated the pool/metrics. This exercises the realistic recovery
+    // path — the catch_unwind handler must unwind a held parking_lot guard and rebuild from
+    // half-updated state (cold start), not a clean no-op — and bumps the `recovered_panics` metric.
+    if panic_every > 0 && (CHOOSE_HOST_CALLS.fetch_add(1, Ordering::Relaxed) + 1) % panic_every == 0 {
+      panic!("injected panic for recovery demo (PANIC_INJECT_EVERY={panic_every})");
+    }
 
     // Commit done before, so that this call is included in the measured time
     if self.should_commit(t0)
