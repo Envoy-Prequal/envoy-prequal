@@ -4,5 +4,5 @@
   "pool_size": 16,
   "max_age_ms": 1000,
   "r_remove": 1.0,
-  "reuse_delta": 1.0
+  "reuse_delta": -1.0
 }
