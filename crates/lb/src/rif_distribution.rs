@@ -32,6 +32,7 @@ pub struct RifDistribution {
   rif_acc: u64,
   rif_sq_acc: u64,
   icdf_p: f64,
+  q_rif: f64, // A/B variant: empirical quantile uses q_rif directly, not the Gaussian icdf_p
 }
 
 impl RifDistribution {
@@ -53,6 +54,7 @@ impl RifDistribution {
       rif_acc: 0,
       rif_sq_acc: 0,
       icdf_p: icdf_standard_normal(q_rif as f64),
+      q_rif: q_rif as f64,
     }
   }
 
@@ -98,6 +100,7 @@ impl RifDistribution {
   pub fn set_q_rif(&mut self, q_rif: f32) {
     debug_assert!((0.0 ..= 1.0).contains(&q_rif));
     self.icdf_p = icdf_standard_normal(q_rif as f64);
+    self.q_rif = q_rif as f64;
   }
 
   /// This method never panics
@@ -116,14 +119,18 @@ impl RifDistribution {
 
   /// This method never panics
   pub fn get_rif_threshold(&self) -> u32 {
-    let n = self.size.max(1) as f64;
-    let mean = self.rif_acc as f64 / n;
-    let variance = (self.rif_sq_acc as f64 / n) - mean.powi(2);
-    if variance <= 0.0 {
-      mean as u32
-    } else {
-      (mean + self.icdf_p * variance.sqrt()) as u32
+    // A/B VARIANT: EMPIRICAL quantile via in-place partition (quickselect, O(n) average — no full
+    // sort), instead of the Gaussian approximation `mean + icdf_p * stddev`. Distribution-agnostic,
+    // so it does not mis-place the hot/cold boundary on a multimodal/skewed RIF distribution.
+    // Everything else in the LB is byte-identical to the Gaussian build.
+    if self.size == 0 {
+      return 0;
     }
+    let mut window: Vec<u32> = self.samples[.. self.size].to_vec();
+    let n = window.len();
+    let k = ((self.q_rif * (n as f64 - 1.0)).round() as usize).min(n - 1);
+    let (_, kth, _) = window.select_nth_unstable(k);
+    *kth
   }
 }
 
