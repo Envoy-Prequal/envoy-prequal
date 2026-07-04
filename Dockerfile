@@ -26,6 +26,14 @@ FROM envoyproxy/envoy:contrib-v1.38.2 AS ingress
 COPY --from=builder /work/target/release/libprequal.so /envoy/extensions/libprequal.so
 ENV ENVOY_DYNAMIC_MODULES_SEARCH_PATH=/envoy/extensions
 
+# Sidecar-mesh: ONE Envoy process playing both roles, so it co-loads the caller
+# LB policy (libprequal.so, needs the contrib build for the dynamic-modules LB
+# extension) and the responder HTTP filter (libprequal_responder.so).
+FROM envoyproxy/envoy:contrib-v1.38.2 AS mesh
+COPY --from=builder /work/target/release/libprequal.so /envoy/extensions/libprequal.so
+COPY --from=builder /work/target/release/libprequal_responder.so /envoy/extensions/libprequal_responder.so
+ENV ENVOY_DYNAMIC_MODULES_SEARCH_PATH=/envoy/extensions
+
 FROM envoyproxy/envoy:v1.38.2 AS backend
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates \
