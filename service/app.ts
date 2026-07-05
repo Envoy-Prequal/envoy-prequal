@@ -19,6 +19,13 @@ const RANDOM_ARRAY_ACCESSES_SD = parseInt(process.env.RANDOM_ARRAY_ACCESSES_SD |
 // LB's per-pick tail-avoidance compounds. Leaf calls carry ?leaf=1 so they don't recurse.
 const FANOUT_DEGREE = parseInt(process.env.FANOUT_DEGREE || '0', 10);
 const FANOUT_TARGET = process.env.FANOUT_TARGET || 'http://ingress:10000/work?leaf=1';
+// Sidecar-mesh: sub-requests go through the pod's OWN caller listener, whose routes match
+// on x-proc-type. FANOUT_PROC_TYPE stamps the header so leaves come from that capability
+// subset (the root's own, in the same-cap design).
+const FANOUT_PROC_TYPE = process.env.FANOUT_PROC_TYPE || '';
+const FANOUT_INIT: RequestInit | undefined = FANOUT_PROC_TYPE
+  ? { headers: { 'x-proc-type': FANOUT_PROC_TYPE } }
+  : undefined;
 
 let inflight = 0;
 let totalRequests = 0;
@@ -70,7 +77,7 @@ app.get('/work', async (req: Request, res: Response) => {
       // Root: fan out to FANOUT_DEGREE leaves through the LB and wait for all of them. A slow
       // leaf is bounded by the ingress route timeout, which surfaces here as a non-2xx -> throw.
       const calls = Array.from({ length: FANOUT_DEGREE }, () =>
-        fetch(FANOUT_TARGET).then((r) => {
+        fetch(FANOUT_TARGET, FANOUT_INIT).then((r) => {
           if (!r.ok) throw new Error(`leaf ${r.status}`);
           return r.json();
         })
